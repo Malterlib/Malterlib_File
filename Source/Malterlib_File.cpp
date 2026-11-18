@@ -1615,6 +1615,16 @@ namespace NMib::NFile
 		NSys::NFile::fg_CreateDirectory(_Path);
 	}
 
+	/// On POSIX, the Unix permission bits in _Attributes set the creation mode for _Path. Those in _ParentAttributes set the mode for missing parents.
+	/// The umask normally limits both modes. On Linux, a containing directory's default ACL takes precedence over the umask.
+	/// Existing directories keep their permissions. Each attribute set without EFileAttrib_UnixAttributesValid uses the default mode.
+	/// The requested parent mode must include owner write and search bits before the umask applies, even when all
+	/// directories already exist. Windows ignores both attribute sets.
+	void CFile::fs_CreateDirectory(NStr::CStr const &_Path, EFileAttrib _Attributes, EFileAttrib _ParentAttributes)
+	{
+		NSys::NFile::fg_CreateDirectory(_Path, _Attributes, _ParentAttributes);
+	}
+
 	void CFile::fs_CreateDirectoryForFile(NStr::CStr const &_Path)
 	{
 		NSys::NFile::fg_CreateDirectory(CFile::fs_GetPath(_Path));
