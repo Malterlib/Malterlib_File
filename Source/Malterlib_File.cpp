@@ -481,6 +481,15 @@ namespace NMib::NFile
 
 	void CFile::f_Close(bool _bCanThrow)
 	{
+		// A failed flush leaves the cache dirty. Reset it on every exit so f_SetCacheSize cannot write through a closed file.
+		auto ResetCache = g_OnScopeExit / [&]
+			{
+				mp_bCacheDirty = false;
+				mp_CacheBuffer.f_Clear();
+				mp_CacheBufferNonTracked.f_Clear();
+			}
+		;
+
 		if (mp_pFile)
 		{
 			// Even a failed close can release the descriptor for reuse.
@@ -516,8 +525,6 @@ namespace NMib::NFile
 					throw;
 			}
 		}
-		mp_CacheBuffer.f_Clear();
-		mp_CacheBufferNonTracked.f_Clear();
 	}
 
 	void CFile::f_Open(void *_pFile, ESysFileTag _Tag, EFileOpen _OpenFlags)
