@@ -476,6 +476,15 @@ namespace NMib::NFile
 
 	void CFile::f_Close(bool _bCanThrow)
 	{
+		// A failed flush leaves the cache dirty. Clear it even on failure so f_SetCacheSize cannot flush it through a closed file.
+		auto ResetCache = g_OnScopeExit / [&]
+			{
+				mp_bCacheDirty = false;
+				mp_CacheBuffer.f_Clear();
+				mp_CacheBufferNonTracked.f_Clear();
+			}
+		;
+
 		if (mp_pFile)
 		{
 			try
@@ -502,8 +511,6 @@ namespace NMib::NFile
 					throw;
 			}
 		}
-		mp_CacheBuffer.f_Clear();
-		mp_CacheBufferNonTracked.f_Clear();
 	}
 
 	void CFile::f_Open(void *_pFile, ESysFileTag _Tag, EFileOpen _OpenFlags)
