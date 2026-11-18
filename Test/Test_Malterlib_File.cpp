@@ -15,6 +15,8 @@ using namespace NMib;
 #	include <fcntl.h>
 #	include <stdlib.h>
 #	include <unistd.h>
+#	include <signal.h>
+#	include <sys/resource.h>
 #endif
 #if defined(DPlatformFamily_macOS) || defined(DPlatformFamily_Linux)
 #	include <sys/xattr.h>
@@ -2311,6 +2313,101 @@ namespace
 
 			DMibExpectTrue(!CFile::fs_TryCloneFileData(Fifo, TestDir + "/Clone"));
 			DMibExpectTrue(!CFile::fs_FileExists(TestDir + "/Clone"));
+		};
+
+		DMibTestSuite("Close Reports Failed Flush")
+		{
+			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestCloseFailedFlush";
+			if (CFile::fs_FileExists(TestDir))
+				CFile::fs_DeleteDirectoryRecursive(TestDir);
+			CFile::fs_CreateDirectory(TestDir);
+
+			auto Cleanup = g_OnScopeExit / [&]
+				{
+					CFile::fs_DeleteDirectoryRecursive(TestDir);
+				}
+			;
+
+			CStr FilePath = TestDir / "File";
+			CFile::fs_WriteStringToFile(FilePath, "", false);
+
+			// The write fits in the cache. Swapping in a read-only descriptor makes the flush fail when CFile writes the cached bytes.
+			auto fOpenUnflushable = [&](CFile &o_File)
+				{
+					o_File.f_Open(FilePath, EFileOpen_Write | EFileOpen_ShareAll);
+					o_File.f_Write("Data", 4);
+
+					int ReadOnly = open(FilePath, O_RDONLY | O_CLOEXEC);
+					DMibAssert(ReadOnly, >=, 0);
+					auto CloseReadOnly = g_OnScopeExit / [&]
+						{
+							close(ReadOnly);
+						}
+					;
+					DMibAssert(dup2(ReadOnly, int(umint(o_File.f_GetOSFile()))), >=, 0);
+				}
+			;
+
+			{
+				DMibTestPath("Close throws");
+
+				CFile File;
+				fOpenUnflushable(File);
+				DMibExpectExceptionType(File.f_Close(), CExceptionFile);
+				DMibExpectFalse(File.f_IsValid());
+			}
+
+			{
+				DMibTestPath("Destructor swallows");
+
+				CFile File;
+				fOpenUnflushable(File);
+			}
+
+			{
+				DMibTestPath("Write helper throws");
+
+				// The helper buffers the data, so the final flush is the first write that would exceed the zero-byte limit.
+				// Ignore SIGXFSZ so the test can observe the write error.
+				struct sigaction IgnoreFileSizeSignal = {};
+				IgnoreFileSizeSignal.sa_handler = SIG_IGN;
+				struct sigaction PreviousFileSizeSignal = {};
+				DMibAssert(sigaction(SIGXFSZ, &IgnoreFileSizeSignal, &PreviousFileSizeSignal), ==, 0);
+				auto RestoreFileSizeSignal = g_OnScopeExit / [&]
+					{
+						DMibExpect(sigaction(SIGXFSZ, &PreviousFileSizeSignal, nullptr), ==, 0);
+					}
+				;
+
+				struct rlimit PreviousFileSizeLimit = {};
+				DMibAssert(getrlimit(RLIMIT_FSIZE, &PreviousFileSizeLimit), ==, 0);
+
+				// A zero file size limit also blocks writes to a test log redirected to a file. Restore the limit before reporting the result.
+				bool bThrewFileException = false;
+				{
+					struct rlimit FileSizeLimit = PreviousFileSizeLimit;
+					FileSizeLimit.rlim_cur = 0;
+					DMibAssert(setrlimit(RLIMIT_FSIZE, &FileSizeLimit), ==, 0);
+					auto RestoreFileSizeLimit = g_OnScopeExit / [&]
+						{
+							DMibExpect(setrlimit(RLIMIT_FSIZE, &PreviousFileSizeLimit), ==, 0);
+						}
+					;
+
+					try
+					{
+						CFile::fs_WriteStringToFile(FilePath, "Data", false);
+					}
+					catch (CExceptionFile const &)
+					{
+						bThrewFileException = true;
+					}
+				}
+
+				DMibExpectTrue(bThrewFileException);
+			}
+
+			DMibExpect(CFile::fs_GetFileSize(FilePath), ==, CMibFilePos(0));
 		};
 #	endif
 

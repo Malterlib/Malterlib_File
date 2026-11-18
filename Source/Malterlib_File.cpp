@@ -463,6 +463,7 @@ namespace NMib::NFile
 		f_Open(_FileName, _OpenFlags);
 	}
 
+	// The destructor suppresses flush and close errors. Call f_Close() to receive them.
 	CFile::~CFile()
 	{
 		f_Close(false);
@@ -485,8 +486,18 @@ namespace NMib::NFile
 			}
 			catch (CExceptionFile const &)
 			{
-				NSys::NFile::fg_Close(mp_pFile);
+				// A failed flush leaves the OS handle open for fg_Close to close. If fg_Close itself throws, the wrapper's stored handle
+				// has already been cleared, so a retry after the close error only frees the wrapper.
+				try
+				{
+					NSys::NFile::fg_Close(mp_pFile);
+				}
+				catch (CExceptionFile const &)
+				{
+					NSys::NFile::fg_Close(mp_pFile); // Preserve the flush error if closing also fails.
+				}
 				mp_pFile = nullptr;
+
 				if (_bCanThrow)
 					throw;
 			}
@@ -1158,6 +1169,7 @@ namespace NMib::NFile
 		CFile OutFile;
 		OutFile.f_Open(_FileTo, EFileOpen_Write | EFileOpen_ShareAll);
 		OutFile.f_Write(_FileFrom.f_GetArray(), _FileFrom.f_GetLen());
+		OutFile.f_Close();
 	}
 
 	void CFile::fs_WriteFileSecure(NContainer::CSecureByteVector const &_FileFrom, NStr::CStr const &_FileTo)
@@ -1165,6 +1177,7 @@ namespace NMib::NFile
 		CFile OutFile;
 		OutFile.f_Open(_FileTo, EFileOpen_Write | EFileOpen_ShareAll | EFileOpen_NoLocalCache);
 		OutFile.f_Write(_FileFrom.f_GetArray(), _FileFrom.f_GetLen());
+		OutFile.f_Close();
 	}
 
 	bool CFile::fs_FileIsSame(NContainer::CByteVector const &_SourceData, NStr::CStr const &_ToFileName)
@@ -1425,6 +1438,7 @@ namespace NMib::NFile
 
 				// Take "now" after securing the data so a slow read does not backdate the copy.
 				File.f_SetWriteTime(_bFileTimeIsNow ? NTime::CTime::fs_NowUTC() : _FileTime);
+				File.f_Close();
 			}
 
 			CFile::fs_AtomicReplaceFile(TempFileName, _ToFileName);
@@ -2434,6 +2448,7 @@ namespace NMib::NFile
 		if (_bAddBOM)
 			File.f_Write(BOM, 3);
 		File.f_Write(UTF8.f_GetStr(), UTF8.f_GetLen());
+		File.f_Close();
 	}
 
 	NStr::CStr CFile::fs_ReadStringFromFile(NStr::CStr const &_Path, bool _bAssumeUTF8)
@@ -2456,6 +2471,7 @@ namespace NMib::NFile
 		if (_bAddBOM)
 			File.f_Write(BOM, 3);
 		File.f_Write(UTF8.f_GetStr(), UTF8.f_GetLen());
+		File.f_Close();
 	}
 
 	NStr::CStrNonTracked CFile::fs_ReadStringFromFile(NStr::CStrNonTracked const &_Path, bool _bAssumeUTF8)
@@ -2481,6 +2497,7 @@ namespace NMib::NFile
 		CFile File;
 		File.f_Open(_Path, EFileOpen_Write | EFileOpen_ShareAll);
 		File.f_Write(_Data.f_GetArray(), _Data.f_GetLen());
+		File.f_Close();
 	}
 
 	NContainer::CByteVector CFile::fs_ReadFile(NStr::CStr const &_Path)
@@ -2498,6 +2515,7 @@ namespace NMib::NFile
 		CFile File;
 		File.f_Open(_Path, EFileOpen_Write | EFileOpen_ShareAll | EFileOpen_NoLocalCache);
 		File.f_Write(_Data.f_GetArray(), _Data.f_GetLen());
+		File.f_Close();
 	}
 
 	NContainer::CSecureByteVector CFile::fs_ReadFileSecure(NStr::CStr const &_Path)
