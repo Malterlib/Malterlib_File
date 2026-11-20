@@ -5,6 +5,7 @@
 
 #ifndef DPlatformFamily_Windows
 #	include <Mib/Core/PlatformSpecific/PosixErrNo>
+#	include <Mib/Core/PlatformSpecific/PosixUser>
 #	include <errno.h>
 #	include <fcntl.h>
 #	include <stdio.h>
@@ -98,11 +99,21 @@ namespace NMib::NFile
 			return EFileBeneathType::mc_Other;
 		}
 
+		// Changing ownership needs no directory listing. O_PATH and O_SEARCH allow traversal without read permission.
+		// On macOS this requires both an SDK that defines O_SEARCH and a system that supports it (macOS 13 or later).
+#	ifdef DPlatformFamily_Linux
+		constexpr int gc_SearchOnlyDirectoryAccess = O_PATH;
+#	elif defined(O_SEARCH)
+		constexpr int gc_SearchOnlyDirectoryAccess = O_SEARCH;
+#	else
+		constexpr int gc_SearchOnlyDirectoryAccess = O_RDONLY;
+#	endif
+
 		/// Opens the root as a directory. The directories above it are trusted, but the root itself can be a name in a directory someone
 		/// else writes, such as a checkout in a directory a container has mounted, so a link there isn't followed. O_NOFOLLOW only
 		/// applies to the last component, and a trailing slash or a last component of "." or ".." makes that something other than the
 		/// root's own name, which would follow a link the root's name is.
-		CDescriptor fg_OpenRoot(CStr const &_Root)
+		CDescriptor fg_OpenRoot(CStr const &_Root, int _Access = O_RDONLY)
 		{
 			CStr Root = _Root;
 			while (Root.f_GetLen() > 1 && Root.f_EndsWith("/"))
@@ -112,29 +123,30 @@ namespace NMib::NFile
 			if (Name == "." || Name == "..")
 				DMibErrorFile("The directory '{}' doesn't end in a name, so it can't be opened without following links"_f << _Root);
 
-			int Descriptor = ::open(Root.f_GetStr(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+			int Descriptor = ::open(Root.f_GetStr(), _Access | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 			if (Descriptor < 0)
 				DMibErrorFile("Failed to open the directory '{}': {}"_f << _Root << NMib::NPlatform::fg_ErrnoString<CStr>(errno));
 
 			return CDescriptor(Descriptor);
 		}
 
-		/// Opens each directory of _Components under _Root without following a symbolic link at any step. With _bCreate missing
-		/// directories are created, which a planted symbolic link with the same name makes fail instead of being followed.
-		CDescriptor fg_OpenDirectory(CStr const &_Root, TCVector<CStr> const &_Components, umint _nComponents, bool _bCreate)
+		/// Open _Root and the first _nComponents directories with _Access, rejecting symbolic links at each step.
+		/// Return the last directory opened, or _Root for zero components. With _bCreate, create missing directories below _Root.
+		CDescriptor fg_OpenDirectory(CStr const &_Root, TCVector<CStr> const &_Components, umint _nComponents, bool _bCreate, int _Access = O_RDONLY)
 		{
-			CDescriptor Current = fg_OpenRoot(_Root);
+			CDescriptor Current = fg_OpenRoot(_Root, _Access);
 
 			for (umint iComponent = 0; iComponent < _nComponents; ++iComponent)
 			{
 				CStr const &Component = _Components[iComponent];
-				int Descriptor = ::openat(Current.m_Descriptor, Component.f_GetStr(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+				int Descriptor = ::openat(Current.m_Descriptor, Component.f_GetStr(), _Access | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 				if (Descriptor < 0 && errno == ENOENT && _bCreate)
 				{
 					if (::mkdirat(Current.m_Descriptor, Component.f_GetStr(), 0755) != 0 && errno != EEXIST)
 						DMibErrorFile("Failed to create '{}' under '{}': {}"_f << Component << _Root << NMib::NPlatform::fg_ErrnoString<CStr>(errno));
 
-					Descriptor = ::openat(Current.m_Descriptor, Component.f_GetStr(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+					// The retry must reject symbolic links. Another process can put a link at this name before the retry, even if mkdirat succeeds.
+					Descriptor = ::openat(Current.m_Descriptor, Component.f_GetStr(), _Access | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 				}
 
 				if (Descriptor < 0)
@@ -289,25 +301,36 @@ namespace NMib::NFile
 	}
 #endif
 
-	/// The components of a relative path, refusing anything that could leave the root: an absolute path or "..". "." and empty
-	/// components are dropped, so "." is the root, as a repository at the root of a checkout is. What remains must be a safe relative
-	/// path by CFile::fs_IsSafeRelativePath, which refuses names that Windows can't hold. No components means the root itself.
+	namespace
+	{
+		/// Ignore empty components and ".". An empty result denotes the root. Callers must still prevent symbolic links
+		/// from redirecting the walk when they open each component.
+		TCVector<CStr> fg_SplitComponents(CStr const &_RelativePath)
+		{
+			if (_RelativePath.f_StartsWith("/") || _RelativePath.f_StartsWith("\\"))
+				DMibErrorFile("'{}' is an absolute path, not one relative to a root"_f << _RelativePath);
+
+			TCVector<CStr> Components;
+			for (auto &Component : _RelativePath.f_Split("/"))
+			{
+				if (Component.f_IsEmpty() || Component == ".")
+					continue;
+
+				if (Component == ".." || Component.f_FindChar('\\') >= 0 || Component.f_FindChar(0) >= 0)
+					DMibErrorFile("'{}' has a component that could leave its root"_f << _RelativePath);
+
+				Components.f_Insert(Component);
+			}
+
+			return Components;
+		}
+	}
+
+	/// Reject a leading slash, any backslash and ".." components. Validate the remaining path with CFile::fs_IsSafeRelativePath.
+	/// On POSIX, "C:/file" is a relative path with two components. An empty path or "." denotes the root directory.
 	TCVector<CStr> CFileBeneath::fs_SplitRelativePath(CStr const &_RelativePath)
 	{
-		if (_RelativePath.f_StartsWith("/") || _RelativePath.f_StartsWith("\\"))
-			DMibErrorFile("'{}' is an absolute path, not one relative to a root"_f << _RelativePath);
-
-		TCVector<CStr> Components;
-		for (auto &Component : _RelativePath.f_Split("/"))
-		{
-			if (Component.f_IsEmpty() || Component == ".")
-				continue;
-
-			if (Component == ".." || Component.f_FindChar('\\') >= 0 || Component.f_FindChar(0) >= 0)
-				DMibErrorFile("'{}' has a component that could leave its root"_f << _RelativePath);
-
-			Components.f_Insert(Component);
-		}
+		auto Components = fg_SplitComponents(_RelativePath);
 
 		CStr Error;
 		if (!CFile::fs_IsSafeRelativePath(CStr::fs_Join(Components, "/"), Error))
@@ -605,6 +628,69 @@ namespace NMib::NFile
 
 		fg_DeleteRecursiveAt(Directory.m_Descriptor, Components.f_GetLast(), _Root / _RelativePath);
 	}
+
+	/// On POSIX, an empty _RelativePath or "." selects _Root itself. An empty _Owner or _Group leaves that part of
+	/// ownership unchanged. If both names are empty, the function returns without checking the path.
+	/// _Root, _Owner and _Group must contain no NUL characters. _RelativePath may include names such as "A/b:c" that
+	/// fs_SplitRelativePath rejects for Windows compatibility.
+	/// Callers must trust the directories above _Root. The function rejects symbolic links at _Root and in intermediate
+	/// directories below it. A symbolic link at the destination below _Root receives the change itself.
+	/// Hard links share ownership across all names, including names outside _Root. A link count check cannot prevent
+	/// another process from replacing the entry between the check and the change of ownership.
+	void CFileBeneath::fs_SetOwnerAndGroup(CStr const &_Root, CStr const &_RelativePath, CStr const &_Owner, CStr const &_Group)
+	{
+		if (_Owner.f_IsEmpty() && _Group.f_IsEmpty())
+			return;
+
+		auto Components = fg_SplitComponents(_RelativePath);
+
+		uid_t UserID = uid_t(-1);
+		if (!_Owner.f_IsEmpty())
+		{
+			NMib::NPlatform::CGetPwUidState State;
+			passwd *pPasswd = NMib::NPlatform::fg_Helper_GetPwNam(_Owner.f_GetStr(), State);
+			if (!pPasswd && State.m_Error == 0)
+				DMibErrorFile("Could not find user '{}' when changing ownership of '{}'"_f << _Owner << (_Root / _RelativePath));
+			else if (!pPasswd)
+				DMibErrorFile("Failed to look up user '{}' for '{}' ({})"_f << _Owner << (_Root / _RelativePath) << NMib::NPlatform::fg_ErrnoString<CStr>(State.m_Error));
+
+			UserID = pPasswd->pw_uid;
+		}
+
+		gid_t GroupID = gid_t(-1);
+		if (!_Group.f_IsEmpty())
+		{
+			NMib::NPlatform::CGetGrGidState State;
+			group *pGroup = NMib::NPlatform::fg_Helper_GetGrNam(_Group.f_GetStr(), State);
+			if (!pGroup && State.m_Error == 0)
+				DMibErrorFile("Could not find group '{}' when changing ownership of '{}'"_f << _Group << (_Root / _RelativePath));
+			else if (!pGroup)
+				DMibErrorFile("Failed to look up group '{}' for '{}' ({})"_f << _Group << (_Root / _RelativePath) << NMib::NPlatform::fg_ErrnoString<CStr>(State.m_Error));
+
+			GroupID = pGroup->gr_gid;
+		}
+
+		if (Components.f_IsEmpty())
+		{
+			// Opening the root as a directory rules out a hard link to a regular file. The descriptor still identifies
+			// the same directory if another process replaces the name. O_SEARCH requires search permission on the root itself.
+			auto Root = fg_OpenRoot(_Root, gc_SearchOnlyDirectoryAccess);
+#	ifdef DPlatformFamily_Linux
+			// fchown rejects O_PATH descriptors. AT_EMPTY_PATH lets fchownat change the directory through its descriptor.
+			int Result = ::fchownat(Root.m_Descriptor, "", UserID, GroupID, AT_EMPTY_PATH);
+#	else
+			int Result = ::fchown(Root.m_Descriptor, UserID, GroupID);
+#	endif
+			if (Result != 0)
+				DMibErrorFile("Failed to change ownership of '{}' ({})"_f << _Root << NMib::NPlatform::fg_ErrnoString<CStr>(errno));
+
+			return;
+		}
+
+		auto Directory = fg_OpenDirectory(_Root, Components, Components.f_GetLen() - 1, false, gc_SearchOnlyDirectoryAccess);
+		if (::fchownat(Directory.m_Descriptor, Components.f_GetLast().f_GetStr(), UserID, GroupID, AT_SYMLINK_NOFOLLOW) != 0)
+			DMibErrorFile("Failed to change ownership of '{}' ({})"_f << (_Root / _RelativePath) << NMib::NPlatform::fg_ErrnoString<CStr>(errno));
+	}
 #else
 	EFileBeneathType CFileBeneath::fs_GetType(CStr const &_Root, CStr const &_RelativePath)
 	{
@@ -652,6 +738,11 @@ namespace NMib::NFile
 	}
 
 	void CFileBeneath::fs_DeleteRecursive(CStr const &_Root, CStr const &_RelativePath)
+	{
+		DMibErrorFile("CFileBeneath isn't supported on Windows");
+	}
+
+	void CFileBeneath::fs_SetOwnerAndGroup(CStr const &_Root, CStr const &_RelativePath, CStr const &_Owner, CStr const &_Group)
 	{
 		DMibErrorFile("CFileBeneath isn't supported on Windows");
 	}
