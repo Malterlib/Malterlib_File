@@ -4,6 +4,12 @@
 #include <Mib/Cryptography/RandomID>
 #include <Mib/Encoding/EJson>
 
+#ifndef DPlatformFamily_Windows
+#	include <limits.h>
+#	include <sys/stat.h>
+#	include <unistd.h>
+#endif
+
 namespace NMib::NFile
 {
 	struct CSubSystem_File : public CSubSystem
@@ -1013,6 +1019,133 @@ namespace NMib::NFile
 	{
 		return NSys::NFile::fg_ResolveSymbolicLink(_FileFrom);
 	}
+
+	// Compare _Path and its ancestors with _Directory by file identity. On a match, o_Relative is the part of _Path below it, or empty if
+	// _Path itself matches. The search includes drive and UNC share roots.
+	bool CFile::fs_FindAncestorByIdentity(NStr::CStr const &_Path, NStr::CStr const &_Directory, NStr::CStr &o_Relative)
+	{
+		using namespace NStr;
+
+		CStr Directory = fs_GetExpandedPath(_Directory);
+		if (!fs_FileExists(Directory, EFileAttrib_Directory))
+			return false;
+
+		auto Identifier = fs_GetUniqueIdentifier(Directory);
+		CStr Path = fs_GetExpandedPath(_Path);
+		CStr Drive = fs_GetDrive(Path);
+		CStr Relative;
+		for (CStr Ancestor = Path; !Ancestor.f_IsEmpty();)
+		{
+			if (fs_FileExists(Ancestor, EFileAttrib_Directory) && fs_GetUniqueIdentifier(Ancestor) == Identifier)
+			{
+				o_Relative = Relative;
+				return true;
+			}
+
+			// For a UNC path, fs_GetDrive returns the server. The share is the last directory to check.
+			CStr Parent = fs_GetPath(Ancestor);
+			if (Parent.f_IsEmpty() || Parent == Ancestor || (Parent == Drive && !Drive.f_EndsWith(":")))
+				break;
+
+			Relative = fs_GetFile(Ancestor) / Relative;
+			Ancestor = Parent;
+		}
+
+		return false;
+	}
+
+#ifndef DPlatformFamily_Windows
+	// Resolve an absolute directory path. A .. after a symbolic link walks up from the link target.
+	// On success, o_Resolved contains no links, . or .. components. On failure, o_Failed names the failed component under its resolved parent.
+	// o_Dependencies collects the parents of links and components that .. discards. Changes to those entries can affect resolution even though
+	// they are absent from the result.
+	//
+	// Use system calls directly because the kernel treats backslashes as part of a name and CFile's file operations treat them as separators.
+	bool CFile::fs_ResolveDirectory(NStr::CStr const &_Path, NStr::CStr &o_Resolved, NStr::CStr &o_Failed, NContainer::TCSet<NStr::CStr> &o_Dependencies)
+	{
+		using namespace NStr;
+		using namespace NContainer;
+
+		long MaxLinks = ::sysconf(_SC_SYMLOOP_MAX);
+		if (MaxLinks <= 0)
+			MaxLinks = 40; // Linux does not report its limit through sysconf.
+
+		auto fJoinComponents = [](TCVector<CStr> const &_Components) -> CStr
+			{
+				return "/" + CStr::fs_Join(_Components, "/");
+			}
+		;
+
+		TCVector<CStr> Left; // The next component is at the back.
+		auto fPushComponents = [&](CStr const &_Components)
+			{
+				Left.f_Insert(_Components.f_Split<true>("/").f_Reverse());
+			}
+		;
+		fPushComponents(_Path);
+
+		TCVector<CStr> Resolved;
+		long nLinks = 0;
+		while (!Left.f_IsEmpty())
+		{
+			CStr Component = Left.f_PopBack();
+			CStr Directory = fJoinComponents(Resolved);
+			CStr Path = CFile::fs_AppendPath(Directory, Component);
+
+			// Looking up . and .. also requires search permission on the directory.
+			struct ::stat Stats;
+			if (::lstat(Path.f_GetStr(), &Stats) != 0)
+			{
+				o_Failed = Path;
+				return false;
+			}
+
+			if (Component == ".")
+				continue;
+
+			if (Component == "..")
+			{
+				if (!Resolved.f_IsEmpty())
+				{
+					Resolved.f_PopBack();
+					o_Dependencies[fJoinComponents(Resolved)];
+				}
+				continue;
+			}
+
+			if (S_ISDIR(Stats.st_mode))
+			{
+				Resolved.f_Insert(Component);
+				continue;
+			}
+
+			if (!S_ISLNK(Stats.st_mode) || ++nLinks > MaxLinks)
+			{
+				o_Failed = Path;
+				return false;
+			}
+
+			o_Dependencies[Directory];
+			CStr Target;
+			ssize_t TargetLength = ::readlink(Path.f_GetStr(), Target.f_GetStr(PATH_MAX + 1), PATH_MAX);
+			if (TargetLength <= 0)
+			{
+				o_Failed = Path;
+				return false;
+			}
+
+			Target.f_SetAt(TargetLength, 0);
+			Target.f_TrimSize();
+			if (Target.f_StartsWith("/"))
+				Resolved.f_Clear();
+
+			fPushComponents(Target);
+		}
+
+		o_Resolved = fJoinComponents(Resolved);
+		return true;
+	}
+#endif
 
 	bool CFile::fs_CanCreateSymbolicLink(EFileAttrib _Type, ESymbolicLinkFlag _Flags)
 	{
