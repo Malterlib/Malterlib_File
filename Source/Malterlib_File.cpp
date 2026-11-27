@@ -1,6 +1,7 @@
 // Copyright © Unbroken AB
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <Mib/Core/OnScopeExitCatch>
 #include <Mib/Cryptography/RandomID>
 #include <Mib/Encoding/EJson>
 
@@ -2980,6 +2981,63 @@ namespace NMib::NFile
 		return true;
 	}
 
+	namespace
+	{
+		// If a protected entry cannot be deleted, clear its Windows read-only attribute or macOS immutable flag before retrying.
+		// On Unix, unlink checks the parent directory's permissions. Changing the file's mode could affect other hard links or a symlink target.
+		void fg_DiffCopyDeleteFile(NStr::CStr const &_File)
+		{
+#if defined(DPlatformFamily_Windows) || defined(DPlatformFamily_macOS)
+			EFileAttrib Attributes = EFileAttrib_None;
+			try
+			{
+				CFile::fs_DeleteFile(_File);
+				return;
+			}
+			catch (CExceptionFile const &)
+			{
+				Attributes = CFile::fs_GetAttributesOnLink(_File);
+#	ifdef DPlatformFamily_Windows
+				if (CFile::fs_IsFileWritable(Attributes))
+					throw;
+#	else
+				if (!(Attributes & EFileAttrib_ReadOnly))
+					throw;
+#	endif
+			}
+
+			// The directory's permissions can still block the retry. Restore the entry's protection if deletion fails.
+			auto RestoreProtection = g_OnScopeExitCatch / [&]
+				{
+#	ifdef DPlatformFamily_Windows
+					if (Attributes & EFileAttrib_Link)
+						CFile::fs_SetAttributesOnLink(_File, Attributes);
+					else
+						CFile::fs_SetAttributes(_File, Attributes);
+#	else
+					CFile::fs_SetAttributesOnLink(_File, Attributes | EFileAttrib_UnixAttributesValid);
+#	endif
+				}
+			;
+
+#	ifdef DPlatformFamily_Windows
+			if (Attributes & EFileAttrib_Link)
+				CFile::fs_SetAttributesOnLink(_File, Attributes & ~EFileAttrib_ReadOnly);
+			else
+				CFile::fs_MakeFileWritable(_File, true);
+#	else
+			// Pass the original mode bits so clearing the immutable flag preserves permissions.
+			CFile::fs_SetAttributesOnLink(_File, (Attributes & ~EFileAttrib_ReadOnly) | EFileAttrib_UnixAttributesValid);
+#	endif
+
+			CFile::fs_DeleteFile(_File);
+			RestoreProtection.f_Clear();
+#else
+			CFile::fs_DeleteFile(_File);
+#endif
+		}
+	}
+
 	auto CFile::fs_RemoveIncompatible
 		(
 			EFileAttrib _SourceAttribs
@@ -3019,8 +3077,7 @@ namespace NMib::NFile
 					if (Action == EDiffCopyChangeAction_Perform)
 					{
 						bChanged = true;
-						CFile::fs_MakeFileWritable(_Destination, true);
-						CFile::fs_DeleteFile(_Destination);
+						fg_DiffCopyDeleteFile(_Destination);
 					}
 				}
 			}
@@ -3038,8 +3095,7 @@ namespace NMib::NFile
 					if (Action == EDiffCopyChangeAction_Perform)
 					{
 						bChanged = true;
-						CFile::fs_MakeFileWritable(_Destination, true);
-						CFile::fs_DeleteFile(_Destination);
+						fg_DiffCopyDeleteFile(_Destination);
 					}
 				}
 			}
@@ -3056,7 +3112,7 @@ namespace NMib::NFile
 				if (Action == EDiffCopyChangeAction_Perform)
 				{
 					bChanged = true;
-					CFile::fs_DeleteFile(_Destination);
+					fg_DiffCopyDeleteFile(_Destination);
 				}
 			}
 			else if ((Attribs & EFileAttrib_Directory) != (_SourceAttribs & EFileAttrib_Directory))
@@ -3084,8 +3140,7 @@ namespace NMib::NFile
 					if (Action == EDiffCopyChangeAction_Perform)
 					{
 						bChanged = true;
-						CFile::fs_MakeFileWritable(_Destination, true);
-						CFile::fs_DeleteFile(_Destination);
+						fg_DiffCopyDeleteFile(_Destination);
 					}
 				}
 			}
@@ -3118,7 +3173,7 @@ namespace NMib::NFile
 
 				if (Action == EDiffCopyChangeAction_Perform)
 				{
-					CFile::fs_DeleteFile(_Destination);
+					fg_DiffCopyDeleteFile(_Destination);
 					bChanged = true;
 				}
 			}
@@ -3163,8 +3218,7 @@ namespace NMib::NFile
 					if (Action == EDiffCopyChangeAction_Perform)
 					{
 						bChanged = true;
-						CFile::fs_MakeFileWritable(iFile->m_Path, true);
-						CFile::fs_DeleteFile(iFile->m_Path);
+						fg_DiffCopyDeleteFile(iFile->m_Path);
 					}
 				}
 			}
