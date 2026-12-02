@@ -1525,7 +1525,14 @@ namespace NMib::NFile
 			EFileAttrib CurrentAttribs = File.f_GetAttributes();
 			File.f_SetAttributes(CurrentAttribs | _AddAttribs);
 		}
+
+		// A later call skips a destination whose time is current, so the time must only be set once all the data is written. Resizing and
+		// writing can already make the time current, so a retry after a failed write skips the file. Write and close failures mean a full disk
+		// or a broken host, which are out of scope. The destination is written in place, so a process that stops during the write can leave partial
+		// data that a later call skips. Concurrent copies to the same destination aren't serialized, so callers must not run them.
+		File.f_FlushCache();
 		File.f_SetWriteTime(_FileTime);
+		File.f_Close();
 		return true;
 	}
 
