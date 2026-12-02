@@ -1520,6 +1520,12 @@ namespace NMib::NFile
 		File.f_SetPosition(0);
 		File.f_SetLength(SourceLen);
 		File.f_Write(_SourceData.f_GetArray(), SourceLen);
+
+		// A later call skips a destination whose time is current, so the time must only be set once all the data is written. Resizing and
+		// writing can already make the time current, so a retry after a failed write skips the file. Write and close failures mean a full disk
+		// or a broken host, which are out of scope. The destination is written in place, so a process that stops during the write can leave partial
+		// data that a later call skips. Concurrent copies to the same destination aren't serialized, so callers must not run them.
+		File.f_FlushCache();
 		File.f_SetWriteTime(_FileTime);
 
 		// On macOS, the read-only attribute makes the file immutable, which refuses later writes and time changes.
@@ -1529,6 +1535,7 @@ namespace NMib::NFile
 			File.f_SetAttributes(CurrentAttribs | _AddAttribs);
 		}
 
+		File.f_Close();
 		return true;
 	}
 

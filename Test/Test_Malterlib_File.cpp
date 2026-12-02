@@ -2339,6 +2339,35 @@ namespace
 			DMibExpectTrue(!CFile::fs_FileExists(TestDir + "/Clone"));
 		};
 
+		DMibTestSuite("CopyFileDiffDate Stamps The Written Data")
+		{
+			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestCopyFileDiffDate";
+			if (CFile::fs_FileExists(TestDir))
+				CFile::fs_DeleteDirectoryRecursive(TestDir);
+			CFile::fs_CreateDirectory(TestDir);
+
+			auto Cleanup = g_OnScopeExit / [&]
+				{
+					CFile::fs_DeleteDirectoryRecursive(TestDir);
+				}
+			;
+
+			CStr Destination = TestDir / "Destination";
+			CFile::fs_WriteStringToFile(Destination, "Old", false);
+			CFile::fs_SetWriteTime(Destination, NTime::CTimeConvert::fs_CreateTime(2005, 01, 01, 12, 00, 00));
+
+			// The data fits in the write cache, so writing it after setting the time would replace the time.
+			NTime::CTime FileTime = NTime::CTimeConvert::fs_CreateTime(2005, 05, 01, 12, 00, 00);
+			NContainer::CByteVector SourceData;
+			SourceData.f_Insert((uint8 const *)"New data", 8);
+			DMibExpectTrue(CFile::fs_CopyFileDiffDate(SourceData, Destination, FileTime));
+
+			DMibExpect(CFile::fs_ReadStringFromFile(Destination, true), ==, "New data");
+			NTime::CTime WriteTime = CFile::fs_GetWriteTime(Destination);
+			NTime::CTimeSpan Difference = WriteTime > FileTime ? WriteTime - FileTime : FileTime - WriteTime;
+			DMibExpect(Difference.f_GetSeconds(), <, int64(1));
+		};
+
 		DMibTestSuite("CopyFileDiffDate Stamps A Read-Only Copy")
 		{
 			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestCopyFileDiffDateReadOnly";
@@ -2448,26 +2477,33 @@ namespace
 
 				// A zero file size limit also blocks writes to a test log redirected to a file. Restore the limit before reporting the result.
 				bool bThrewFileException = false;
+				int SetLimitResult = 0;
+				int RestoreLimitResult = 0;
 				{
 					struct rlimit FileSizeLimit = PreviousFileSizeLimit;
 					FileSizeLimit.rlim_cur = 0;
-					DMibAssert(setrlimit(RLIMIT_FSIZE, &FileSizeLimit), ==, 0);
+					SetLimitResult = setrlimit(RLIMIT_FSIZE, &FileSizeLimit);
 					auto RestoreFileSizeLimit = g_OnScopeExit / [&]
 						{
-							DMibExpect(setrlimit(RLIMIT_FSIZE, &PreviousFileSizeLimit), ==, 0);
+							RestoreLimitResult = setrlimit(RLIMIT_FSIZE, &PreviousFileSizeLimit);
 						}
 					;
 
-					try
+					if (SetLimitResult == 0)
 					{
-						CFile::fs_WriteStringToFile(FilePath, "Data", false);
-					}
-					catch (CExceptionFile const &)
-					{
-						bThrewFileException = true;
+						try
+						{
+							CFile::fs_WriteStringToFile(FilePath, "Data", false);
+						}
+						catch (CExceptionFile const &)
+						{
+							bThrewFileException = true;
+						}
 					}
 				}
 
+				DMibAssert(SetLimitResult, ==, 0);
+				DMibExpect(RestoreLimitResult, ==, 0);
 				DMibExpectTrue(bThrewFileException);
 			}
 
