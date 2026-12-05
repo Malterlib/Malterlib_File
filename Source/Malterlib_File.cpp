@@ -1520,12 +1520,15 @@ namespace NMib::NFile
 		File.f_SetPosition(0);
 		File.f_SetLength(SourceLen);
 		File.f_Write(_SourceData.f_GetArray(), SourceLen);
+		File.f_SetWriteTime(_FileTime);
+
+		// On macOS, the read-only attribute makes the file immutable, which refuses later writes and time changes.
 		if (_AddAttribs != EFileAttrib_None)
 		{
 			EFileAttrib CurrentAttribs = File.f_GetAttributes();
 			File.f_SetAttributes(CurrentAttribs | _AddAttribs);
 		}
-		File.f_SetWriteTime(_FileTime);
+
 		return true;
 	}
 

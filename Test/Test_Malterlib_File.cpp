@@ -2339,6 +2339,46 @@ namespace
 			DMibExpectTrue(!CFile::fs_FileExists(TestDir + "/Clone"));
 		};
 
+		DMibTestSuite("CopyFileDiffDate Stamps A Read-Only Copy")
+		{
+			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestCopyFileDiffDateReadOnly";
+			CStr Destination = TestDir / "Destination";
+			auto fClearReadOnly = [&]
+				{
+					if (CFile::fs_FileExists(Destination))
+						CFile::fs_SetAttributes(Destination, CFile::fs_GetAttributes(Destination) & ~EFileAttrib_ReadOnly);
+				}
+			;
+
+			if (CFile::fs_FileExists(TestDir))
+			{
+				fClearReadOnly();
+				CFile::fs_DeleteDirectoryRecursive(TestDir);
+			}
+			CFile::fs_CreateDirectory(TestDir);
+
+			auto Cleanup = g_OnScopeExit / [&]
+				{
+					fClearReadOnly();
+					CFile::fs_DeleteDirectoryRecursive(TestDir);
+				}
+			;
+
+			CFile::fs_WriteStringToFile(Destination, "Old", false);
+			CFile::fs_SetWriteTime(Destination, NTime::CTimeConvert::fs_CreateTime(2005, 01, 01, 12, 00, 00));
+
+			NTime::CTime FileTime = NTime::CTimeConvert::fs_CreateTime(2005, 05, 01, 12, 00, 00);
+			NContainer::CByteVector SourceData;
+			SourceData.f_Insert((uint8 const *)"New data", 8);
+			DMibExpectTrue(CFile::fs_CopyFileDiffDate(SourceData, Destination, FileTime, EFileAttrib_ReadOnly));
+
+			DMibExpect(CFile::fs_ReadStringFromFile(Destination, true), ==, "New data");
+			DMibExpectTrue(CFile::fs_GetAttributes(Destination) & EFileAttrib_ReadOnly);
+			NTime::CTime WriteTime = CFile::fs_GetWriteTime(Destination);
+			NTime::CTimeSpan Difference = WriteTime > FileTime ? WriteTime - FileTime : FileTime - WriteTime;
+			DMibExpect(Difference.f_GetSeconds(), <, int64(1));
+		};
+
 		DMibTestSuite("Close Reports Failed Flush")
 		{
 			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestCloseFailedFlush";
