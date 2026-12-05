@@ -1549,14 +1549,21 @@ namespace NMib::NFile
 
 		if (fsp_FileIsSame(_SourceData, _ToFileName))
 		{
-			if ((_FileTime - OldTime) >= -fsp_GetDefaultFileChangedMargin())
-			{
-				if (!fsp_OpenFile(File, _ToFileName, EFileOpen_ReadAttribs | EFileOpen_WriteAttribs, _FileTime))
-					return false;
-				File.f_SetWriteTime(_FileTime);
-				return true;
-			}
-			return false;
+			if ((_FileTime - OldTime) < -fsp_GetDefaultFileChangedMargin())
+				return false;
+
+			if (!fsp_OpenFile(File, _ToFileName, EFileOpen_ReadAttribs | EFileOpen_WriteAttribs, _FileTime))
+				return false;
+
+#ifdef DPlatformFamily_macOS
+			// The initial time check requires a nonempty file. Skip an empty read-only copy within the margin here
+			// because macOS rejects even an unchanged write time when UF_IMMUTABLE is set.
+			if ((OldTime - _FileTime) >= -fsp_GetDefaultFileChangedMargin() && (File.f_GetAttributes() & EFileAttrib_ReadOnly))
+				return false;
+#endif
+
+			File.f_SetWriteTime(_FileTime);
+			return true;
 		}
 
 		if (!fsp_OpenFile(File, _ToFileName, EFileOpen_Read | EFileOpen_DontTruncate | EFileOpen_Write | EFileOpen_ShareRead, _FileTime))
@@ -1567,15 +1574,30 @@ namespace NMib::NFile
 		File.f_SetLength(SourceLen);
 		o_bChanged = true;
 		File.f_Write(_SourceData.f_GetArray(), SourceLen);
-		if (_AddAttribs != EFileAttrib_None)
-		{
-			EFileAttrib CurrentAttribs = File.f_GetAttributes();
-			File.f_SetAttributes(CurrentAttribs | _AddAttribs);
-		}
 
 		// Flush before setting the write time because a later write can overwrite it. Callers must serialize copies to the same path.
 		File.f_FlushCache();
+
+		auto fAddAttributes = [&]
+			{
+				if (_AddAttribs == EFileAttrib_None)
+					return;
+
+				EFileAttrib CurrentAttribs = File.f_GetAttributes();
+				File.f_SetAttributes(CurrentAttribs | _AddAttribs);
+			}
+		;
+
+#ifdef DPlatformFamily_Windows
+		// Writing emulated attributes to an alternate data stream can change the file's write time.
+		fAddAttributes();
 		File.f_SetWriteTime(_FileTime);
+#else
+		// On macOS, making the file read-only sets UF_IMMUTABLE and prevents further time changes.
+		File.f_SetWriteTime(_FileTime);
+		fAddAttributes();
+#endif
+
 		File.f_Close();
 
 		return true;
