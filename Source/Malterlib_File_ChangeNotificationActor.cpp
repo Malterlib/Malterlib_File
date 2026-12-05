@@ -90,6 +90,10 @@ namespace NMib::NFile
 				auto &Internal = *mp_pInternal;
 				pNotification->m_pNotifier.f_Clear();
 				Internal.f_SendNotifications(pNotification, true);
+
+				if (*pDestroyed)
+					co_return {};
+
 				Internal.m_Notifications.f_Remove(*pNotification);
 				co_return {};
 			}
