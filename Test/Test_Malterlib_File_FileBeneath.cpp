@@ -10,6 +10,7 @@
 #ifndef DPlatformFamily_Windows
 #	include <Mib/Core/PlatformSpecific/PosixErrNo>
 #	include <Mib/Core/PlatformSpecific/PosixUser>
+#	include <fcntl.h>
 #	include <sys/stat.h>
 #	include <unistd.h>
 #endif
@@ -298,6 +299,7 @@ namespace
 			DMibTestCategory("Owner")
 			{
 				CFileBeneath::fs_WriteStringToFile(Root, "Owned/Dir/File.txt", "x");
+				// The tests run under a user and group with names in the account database, which the setter looks up.
 				CStr Owner = CFile::fs_GetOwner(Root / "Owned/Dir");
 				CStr Group = CFile::fs_GetGroup(Root / "Owned/Dir");
 
@@ -305,12 +307,15 @@ namespace
 				CFileBeneath::fs_SetOwnerAndGroup(Root, "", Owner, Group);
 				CFileBeneath::fs_SetOwnerAndGroup(Root, "Owned/Dir/File.txt", "", Group);
 
-				// macOS before 13 ignores O_SEARCH, so only root can run these cases with read permission removed.
+				// macOS before 13 ignores O_SEARCH, and SDKs before macOS 13 don't define it, so only root can run these cases with read
+				// permission removed there.
 				bool bSearchOnlyOpens = true;
 #	ifdef DPlatformFamily_macOS
 				bSearchOnlyOpens = ::geteuid() == 0;
+#		ifdef O_SEARCH
 				if (__builtin_available(macOS 13, *))
 					bSearchOnlyOpens = true;
+#		endif
 #	endif
 
 				if (bSearchOnlyOpens)

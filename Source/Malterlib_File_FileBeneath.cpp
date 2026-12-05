@@ -100,11 +100,14 @@ namespace NMib::NFile
 		}
 
 		// Search-only access lets callers traverse a directory or operate on it without read permission. macOS before 13 ignores O_SEARCH
-		// and opens the directory for reading, so non-root callers need read permission there.
+		// and opens the directory for reading, so non-root callers need read permission there. SDKs before macOS 13 don't define O_SEARCH,
+		// so builds with them open the directory for reading on every version.
 #	ifdef DPlatformFamily_Linux
 		constexpr int gc_SearchOnlyDirectoryAccess = O_PATH;
-#	else
+#	elif defined(O_SEARCH)
 		constexpr int gc_SearchOnlyDirectoryAccess = O_SEARCH;
+#	else
+		constexpr int gc_SearchOnlyDirectoryAccess = O_RDONLY;
 #	endif
 
 		/// Opens the root as a directory. The directories above it are trusted, but the root itself can be a name in a directory someone
@@ -632,6 +635,9 @@ namespace NMib::NFile
 	/// A symbolic link at the root or in an intermediate directory causes an error. A symbolic link at the destination receives the change itself.
 	/// This POSIX-only operation validates _RelativePath with fg_SplitComponents, which accepts POSIX names that Windows disallows.
 	/// On macOS before 13, non-root callers need read permission on the root and each directory leading to the destination.
+	/// A hard link at the destination changes the owner of the file under all its names. A caller that changes entries other accounts can
+	/// replace checks the link count, and a link that such an account puts there afterwards stays its own concern, as on master.
+	/// _Root, _Owner and _Group are chosen by the caller and must not contain NUL characters.
 	void CFileBeneath::fs_SetOwnerAndGroup(CStr const &_Root, CStr const &_RelativePath, CStr const &_Owner, CStr const &_Group)
 	{
 		if (_Owner.f_IsEmpty() && _Group.f_IsEmpty())
@@ -668,8 +674,8 @@ namespace NMib::NFile
 		if (Components.f_IsEmpty())
 		{
 			// Opening the root as a directory rejects a hard link to a file at the root name. The descriptor still refers to the opened
-			// directory if the name is replaced later. On macOS 13 or later, O_SEARCH requires search permission on the root itself.
-			// A change by name requires search permission only on the root's ancestors.
+			// directory if the name is replaced later. On macOS 13 or later, O_SEARCH requires search permission on the root itself,
+			// so a non-root caller can't change a root it can't search; roots the caller can't search are not supported.
 			auto Root = fg_OpenRoot(_Root, gc_SearchOnlyDirectoryAccess);
 #	ifdef DPlatformFamily_Linux
 			// fchown rejects O_PATH descriptors. AT_EMPTY_PATH lets fchownat change the directory through its descriptor.
