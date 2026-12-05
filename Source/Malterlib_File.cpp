@@ -1503,14 +1503,22 @@ namespace NMib::NFile
 
 		if (fsp_FileIsSame(_SourceData, _ToFileName))
 		{
-			if ((_FileTime - OldTime) >= -fsp_GetDefaultFileChangedMargin())
-			{
-				if (!fsp_OpenFile(File, _ToFileName, EFileOpen_ReadAttribs | EFileOpen_WriteAttribs, _FileTime))
-					return false;
-				File.f_SetWriteTime(_FileTime);
-				return true;
-			}
-			return false;
+			if ((_FileTime - OldTime) < -fsp_GetDefaultFileChangedMargin())
+				return false;
+
+			if (!fsp_OpenFile(File, _ToFileName, EFileOpen_ReadAttribs | EFileOpen_WriteAttribs, _FileTime))
+				return false;
+
+#ifdef DPlatformFamily_macOS
+			// The time check above only skips destinations with data. The read-only attribute makes a file immutable on macOS, which refuses even
+			// an unchanged time, so an empty read-only destination whose time is current is skipped here. Updating an older read-only copy fails on
+			// macOS as on master: the flag isn't cleared for the update.
+			if ((OldTime - _FileTime) >= -fsp_GetDefaultFileChangedMargin() && (File.f_GetAttributes() & EFileAttrib_ReadOnly))
+				return false;
+#endif
+
+			File.f_SetWriteTime(_FileTime);
+			return true;
 		}
 
 		if (!fsp_OpenFile(File, _ToFileName, EFileOpen_Read | EFileOpen_DontTruncate | EFileOpen_Write | EFileOpen_ShareRead, _FileTime))
@@ -1526,14 +1534,27 @@ namespace NMib::NFile
 		// or a broken host, which are out of scope. The destination is written in place, so a process that stops during the write can leave partial
 		// data that a later call skips. Concurrent copies to the same destination aren't serialized, so callers must not run them.
 		File.f_FlushCache();
-		File.f_SetWriteTime(_FileTime);
 
-		// On macOS, the read-only attribute makes the file immutable, which refuses later writes and time changes.
-		if (_AddAttribs != EFileAttrib_None)
-		{
-			EFileAttrib CurrentAttribs = File.f_GetAttributes();
-			File.f_SetAttributes(CurrentAttribs | _AddAttribs);
-		}
+		auto fAddAttributes = [&]
+			{
+				if (_AddAttribs == EFileAttrib_None)
+					return;
+
+				EFileAttrib CurrentAttribs = File.f_GetAttributes();
+				File.f_SetAttributes(CurrentAttribs | _AddAttribs);
+			}
+		;
+
+#ifdef DPlatformFamily_Windows
+		// On Windows, attributes emulated in a stream of the file change its write time, so the time is set after them.
+		fAddAttributes();
+		File.f_SetWriteTime(_FileTime);
+#else
+		// On macOS, the read-only attribute makes the file immutable, which refuses later writes and time changes. Setting the attributes of a
+		// file this process just wrote fails only on a broken host, so a failure there leaves a stamped copy that later calls skip.
+		File.f_SetWriteTime(_FileTime);
+		fAddAttributes();
+#endif
 
 		File.f_Close();
 		return true;

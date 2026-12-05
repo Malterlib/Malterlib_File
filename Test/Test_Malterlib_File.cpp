@@ -2037,6 +2037,176 @@ namespace
 			DMibExpectFalse(CFile::fs_FileIsSame(NonEmpty, EmptyFile));
 		};
 
+		// Each suite owns a fixed directory beside the test executable. The suite lock refuses a second run of a suite from the same deployment,
+		// so runs never share a directory.
+		DMibTestSuite("CopyFileDiffDate Stamps The Written Data")
+		{
+			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestCopyFileDiffDate";
+			if (CFile::fs_FileExists(TestDir))
+				CFile::fs_DeleteDirectoryRecursive(TestDir);
+			CFile::fs_CreateDirectory(TestDir);
+
+			auto Cleanup = g_OnScopeExit / [&]
+				{
+					CFile::fs_DeleteDirectoryRecursive(TestDir);
+				}
+			;
+
+			CStr Destination = TestDir / "Destination";
+			CFile::fs_WriteStringToFile(Destination, "Old", false);
+			CFile::fs_SetWriteTime(Destination, NTime::CTimeConvert::fs_CreateTime(2005, 01, 01, 12, 00, 00));
+
+			// The data fits in the write cache, so writing it after setting the time would replace the time.
+			NTime::CTime FileTime = NTime::CTimeConvert::fs_CreateTime(2005, 05, 01, 12, 00, 00);
+			NContainer::CByteVector SourceData;
+			SourceData.f_Insert((uint8 const *)"New data", 8);
+			DMibExpectTrue(CFile::fs_CopyFileDiffDate(SourceData, Destination, FileTime));
+
+			DMibExpect(CFile::fs_ReadStringFromFile(Destination, true), ==, "New data");
+			NTime::CTime WriteTime = CFile::fs_GetWriteTime(Destination);
+			NTime::CTimeSpan Difference = WriteTime > FileTime ? WriteTime - FileTime : FileTime - WriteTime;
+			DMibExpect(Difference.f_GetSeconds(), <, int64(1));
+		};
+
+		DMibTestSuite("CopyFileDiffDate Stamps A Read-Only Copy")
+		{
+			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestCopyFileDiffDateReadOnly";
+			CStr Destination = TestDir / "Destination";
+			auto fClearReadOnly = [&]
+				{
+					if (CFile::fs_FileExists(Destination))
+						CFile::fs_SetAttributes(Destination, CFile::fs_GetAttributes(Destination) & ~EFileAttrib_ReadOnly);
+				}
+			;
+
+			if (CFile::fs_FileExists(TestDir))
+			{
+				fClearReadOnly();
+				CFile::fs_DeleteDirectoryRecursive(TestDir);
+			}
+			CFile::fs_CreateDirectory(TestDir);
+
+			auto Cleanup = g_OnScopeExit / [&]
+				{
+					fClearReadOnly();
+					CFile::fs_DeleteDirectoryRecursive(TestDir);
+				}
+			;
+
+			CFile::fs_WriteStringToFile(Destination, "Old", false);
+			CFile::fs_SetWriteTime(Destination, NTime::CTimeConvert::fs_CreateTime(2005, 01, 01, 12, 00, 00));
+
+			NTime::CTime FileTime = NTime::CTimeConvert::fs_CreateTime(2005, 05, 01, 12, 00, 00);
+			NContainer::CByteVector SourceData;
+			SourceData.f_Insert((uint8 const *)"New data", 8);
+			DMibExpectTrue(CFile::fs_CopyFileDiffDate(SourceData, Destination, FileTime, EFileAttrib_ReadOnly));
+
+			DMibExpect(CFile::fs_ReadStringFromFile(Destination, true), ==, "New data");
+			DMibExpectTrue(CFile::fs_GetAttributes(Destination) & EFileAttrib_ReadOnly);
+			NTime::CTime WriteTime = CFile::fs_GetWriteTime(Destination);
+			NTime::CTimeSpan Difference = WriteTime > FileTime ? WriteTime - FileTime : FileTime - WriteTime;
+			DMibExpect(Difference.f_GetSeconds(), <, int64(1));
+		};
+
+		DMibTestSuite("CopyFileDiffDate Repeats An Empty Read-Only Copy")
+		{
+			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestCopyFileDiffDateEmptyReadOnly";
+			CStr Destination = TestDir / "Destination";
+			auto fClearReadOnly = [&]
+				{
+					if (CFile::fs_FileExists(Destination))
+						CFile::fs_SetAttributes(Destination, CFile::fs_GetAttributes(Destination) & ~EFileAttrib_ReadOnly);
+				}
+			;
+
+			if (CFile::fs_FileExists(TestDir))
+			{
+				fClearReadOnly();
+				CFile::fs_DeleteDirectoryRecursive(TestDir);
+			}
+			CFile::fs_CreateDirectory(TestDir);
+
+			auto Cleanup = g_OnScopeExit / [&]
+				{
+					fClearReadOnly();
+					CFile::fs_DeleteDirectoryRecursive(TestDir);
+				}
+			;
+
+			NTime::CTime FileTime = NTime::CTimeConvert::fs_CreateTime(2005, 05, 01, 12, 00, 00);
+			NContainer::CByteVector SourceData;
+			DMibExpectTrue(CFile::fs_CopyFileDiffDate(SourceData, Destination, FileTime, EFileAttrib_ReadOnly));
+
+			bool bRepeatedCopyStamped = CFile::fs_CopyFileDiffDate(SourceData, Destination, FileTime, EFileAttrib_ReadOnly);
+#ifdef DPlatformFamily_macOS
+			DMibExpectFalse(bRepeatedCopyStamped);
+#else
+			// Elsewhere a read-only file still lets its owner set the time: on Linux the attribute is the mode, and Windows sets it through the attribute handle.
+			DMibExpectTrue(bRepeatedCopyStamped);
+#endif
+
+			DMibExpect(CFile::fs_GetFileSize(Destination), ==, CMibFilePos(0));
+			DMibExpectTrue(CFile::fs_GetAttributes(Destination) & EFileAttrib_ReadOnly);
+		};
+
+		DMibTestSuite("CopyFileDiffDate Stamps An Empty Writable Copy Within The Margin")
+		{
+			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestCopyFileDiffDateEmptyWithinMargin";
+			if (CFile::fs_FileExists(TestDir))
+				CFile::fs_DeleteDirectoryRecursive(TestDir);
+			CFile::fs_CreateDirectory(TestDir);
+
+			auto Cleanup = g_OnScopeExit / [&]
+				{
+					CFile::fs_DeleteDirectoryRecursive(TestDir);
+				}
+			;
+
+			CStr Destination = TestDir / "Destination";
+			NTime::CTime FileTime = NTime::CTimeConvert::fs_CreateTime(2005, 05, 01, 12, 00, 00);
+			CFile::fs_WriteStringToFile(Destination, "", false);
+			CFile::fs_SetWriteTime(Destination, FileTime - NTime::CTimeSpanConvert::fs_CreateSpanFromSeconds(1.0));
+
+			NContainer::CByteVector SourceData;
+			DMibExpectTrue(CFile::fs_CopyFileDiffDate(SourceData, Destination, FileTime));
+
+			DMibExpect(CFile::fs_GetFileSize(Destination), ==, CMibFilePos(0));
+			DMibExpect(fg_Abs(CFile::fs_GetWriteTime(Destination) - FileTime), ==, NTime::CTimeSpan::fs_Zero());
+		};
+
+		DMibTestSuite("CopyFileDiffDate Stamps An Executable Copy")
+		{
+			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestCopyFileDiffDateExecutable";
+			CStr Destination = TestDir / "Destination";
+
+			if (CFile::fs_FileExists(TestDir))
+				CFile::fs_DeleteDirectoryRecursive(TestDir);
+			CFile::fs_CreateDirectory(TestDir);
+
+			auto Cleanup = g_OnScopeExit / [&]
+				{
+					CFile::fs_DeleteDirectoryRecursive(TestDir);
+				}
+			;
+
+			// On Windows, the executable attribute is emulated in a stream of the file.
+			CFile::CSetAttributeEmulationScope EmulationScope(true);
+
+			CFile::fs_WriteStringToFile(Destination, "Old", false);
+			CFile::fs_SetWriteTime(Destination, NTime::CTimeConvert::fs_CreateTime(2005, 01, 01, 12, 00, 00));
+
+			NTime::CTime FileTime = NTime::CTimeConvert::fs_CreateTime(2005, 05, 01, 12, 00, 00);
+			NContainer::CByteVector SourceData;
+			SourceData.f_Insert((uint8 const *)"New data", 8);
+			DMibExpectTrue(CFile::fs_CopyFileDiffDate(SourceData, Destination, FileTime, EFileAttrib_Executable));
+
+			DMibExpect(CFile::fs_ReadStringFromFile(Destination, true), ==, "New data");
+			DMibExpectTrue(CFile::fs_GetAttributes(Destination) & EFileAttrib_Executable);
+			NTime::CTime WriteTime = CFile::fs_GetWriteTime(Destination);
+			NTime::CTimeSpan Difference = WriteTime > FileTime ? WriteTime - FileTime : FileTime - WriteTime;
+			DMibExpect(Difference.f_GetSeconds(), <, int64(1));
+		};
+
 #ifndef DPlatformFamily_Windows
 		// Hard links share permissions, and CFile's ordinary attribute operations follow symbolic links.
 		DMibTestSuite("Diff Copy Delete Keeps Attributes")
@@ -2337,75 +2507,6 @@ namespace
 
 			DMibExpectTrue(!CFile::fs_TryCloneFileData(Fifo, TestDir + "/Clone"));
 			DMibExpectTrue(!CFile::fs_FileExists(TestDir + "/Clone"));
-		};
-
-		DMibTestSuite("CopyFileDiffDate Stamps The Written Data")
-		{
-			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestCopyFileDiffDate";
-			if (CFile::fs_FileExists(TestDir))
-				CFile::fs_DeleteDirectoryRecursive(TestDir);
-			CFile::fs_CreateDirectory(TestDir);
-
-			auto Cleanup = g_OnScopeExit / [&]
-				{
-					CFile::fs_DeleteDirectoryRecursive(TestDir);
-				}
-			;
-
-			CStr Destination = TestDir / "Destination";
-			CFile::fs_WriteStringToFile(Destination, "Old", false);
-			CFile::fs_SetWriteTime(Destination, NTime::CTimeConvert::fs_CreateTime(2005, 01, 01, 12, 00, 00));
-
-			// The data fits in the write cache, so writing it after setting the time would replace the time.
-			NTime::CTime FileTime = NTime::CTimeConvert::fs_CreateTime(2005, 05, 01, 12, 00, 00);
-			NContainer::CByteVector SourceData;
-			SourceData.f_Insert((uint8 const *)"New data", 8);
-			DMibExpectTrue(CFile::fs_CopyFileDiffDate(SourceData, Destination, FileTime));
-
-			DMibExpect(CFile::fs_ReadStringFromFile(Destination, true), ==, "New data");
-			NTime::CTime WriteTime = CFile::fs_GetWriteTime(Destination);
-			NTime::CTimeSpan Difference = WriteTime > FileTime ? WriteTime - FileTime : FileTime - WriteTime;
-			DMibExpect(Difference.f_GetSeconds(), <, int64(1));
-		};
-
-		DMibTestSuite("CopyFileDiffDate Stamps A Read-Only Copy")
-		{
-			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestCopyFileDiffDateReadOnly";
-			CStr Destination = TestDir / "Destination";
-			auto fClearReadOnly = [&]
-				{
-					if (CFile::fs_FileExists(Destination))
-						CFile::fs_SetAttributes(Destination, CFile::fs_GetAttributes(Destination) & ~EFileAttrib_ReadOnly);
-				}
-			;
-
-			if (CFile::fs_FileExists(TestDir))
-			{
-				fClearReadOnly();
-				CFile::fs_DeleteDirectoryRecursive(TestDir);
-			}
-			CFile::fs_CreateDirectory(TestDir);
-
-			auto Cleanup = g_OnScopeExit / [&]
-				{
-					fClearReadOnly();
-					CFile::fs_DeleteDirectoryRecursive(TestDir);
-				}
-			;
-
-			CFile::fs_WriteStringToFile(Destination, "Old", false);
-			CFile::fs_SetWriteTime(Destination, NTime::CTimeConvert::fs_CreateTime(2005, 01, 01, 12, 00, 00));
-
-			NTime::CTime FileTime = NTime::CTimeConvert::fs_CreateTime(2005, 05, 01, 12, 00, 00);
-			NContainer::CByteVector SourceData;
-			SourceData.f_Insert((uint8 const *)"New data", 8);
-			DMibExpectTrue(CFile::fs_CopyFileDiffDate(SourceData, Destination, FileTime, EFileAttrib_ReadOnly));
-
-			DMibExpect(CFile::fs_ReadStringFromFile(Destination, true), ==, "New data");
-			DMibExpectTrue(CFile::fs_GetAttributes(Destination) & EFileAttrib_ReadOnly);
-			NTime::CTime WriteTime = CFile::fs_GetWriteTime(Destination);
-			NTime::CTimeSpan Difference = WriteTime > FileTime ? WriteTime - FileTime : FileTime - WriteTime;
-			DMibExpect(Difference.f_GetSeconds(), <, int64(1));
 		};
 
 		DMibTestSuite("Close Reports Failed Flush")
