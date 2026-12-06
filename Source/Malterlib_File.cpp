@@ -1629,7 +1629,7 @@ namespace NMib::NFile
 	/// The umask normally limits both modes. On Linux, a containing directory's default ACL takes precedence over the umask.
 	/// Existing directories keep their permissions. Each attribute set without EFileAttrib_UnixAttributesValid uses the default mode.
 	/// The requested parent mode must include owner write and search bits before the umask applies, even when all
-	/// directories already exist. Windows ignores both attribute sets.
+	/// directories already exist. Windows ignores both attribute sets, and like the overload without them it doesn't report a file in the way.
 	void CFile::fs_CreateDirectory(NStr::CStr const &_Path, EFileAttrib _Attributes, EFileAttrib _ParentAttributes)
 	{
 		NSys::NFile::fg_CreateDirectory(_Path, _Attributes, _ParentAttributes);
