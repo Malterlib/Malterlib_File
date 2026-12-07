@@ -8,7 +8,7 @@ inline CStr const &CFileSystem::CCompare::operator () (CFileSystem const &_Node)
 	return _Node.m_Name;
 }
 
-inline bool CFileSystem::CCompare::operator () (CStr const &_Left, CStr const &_Right) const
+inline COrdering_Strong CFileSystem::CCompare::operator () (CStr const &_Left, CStr const &_Right) const
 {
-	return fg_StrCmp(_Left, _Right) < 0;
+	return fg_StrCmp(_Left, _Right) <=> 0;
 }

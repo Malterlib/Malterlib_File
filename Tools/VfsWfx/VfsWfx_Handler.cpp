@@ -171,7 +171,7 @@ aint CVfsWfx::f_Init(FProgressProc _fProgressProc, FLogProc _fLogProc, FRequestP
 	return 0;
 }
 
-void CVfsWfx::f_SetIniPath(CStr _Path)
+void CVfsWfx::f_SetIniPath(CStr const &_Path)
 {
 	m_IniPath = _Path + "/MalterlibVfs.Settings";
 
@@ -199,93 +199,62 @@ void CVfsWfx::f_LoadSettings()
 
 struct CFindRoot : public CFindInstance
 {
-	CFindRoot()
-	{
-		mp_iCurrent = 0;
-		mp_StaticEntries.f_SetLen(3);
-		mp_StaticEntries[0] = "Add file system";
-		mp_StaticEntries[1] = "Create file system";
-		mp_StaticEntries[2] = "Unload all file systems";
-	}
+	CFindRoot();
 
-	int f_GetNext(CFindData &_Data)
-	{
-		_Data.m_LastWriteTime = _Data.m_LastAccessTime = _Data.m_CreationTime = CTime::fs_NowUTC();
-		_Data.m_FileSize = 0;
-		_Data.m_FileAttributes = 0;
-
-		if (mp_iCurrent < mp_StaticEntries.f_GetLen())
-		{
-			_Data.m_FileName = mp_StaticEntries[mp_iCurrent];
-			++mp_iCurrent;
-			return 1;
-		}
-		else
-		{
-			if (mp_iCurrent == mp_StaticEntries.f_GetLen())
-				mp_FileSysIter = g_VfsWfx.m_FileSystems;
-
-			++mp_iCurrent;
-
-			if (mp_FileSysIter)
-			{
-				_Data.m_FileAttributes = EFileAttrib_Directory;
-				_Data.m_FileName = mp_FileSysIter->m_Name;
-				++mp_FileSysIter;
-				return 1;
-			}
-
-			return 0;
-		}
-	}
+	int f_GetNext(CFindData &_Data) override;
 
 private:
 	umint mp_iCurrent;
 	TCVector<CStr> mp_StaticEntries;
 
-	CVfsWfx::CFileSysIter mp_FileSysIter;
+	CVfsWfx::CFileSysIter mp_iFileSystem;
 };
 
-struct CFindFileSystem : public CFindInstance
+CFindRoot::CFindRoot()
 {
-	CFindFileSystem(CFileSystem *_pFileSystem, CStr _Path)
+	mp_iCurrent = 0;
+	mp_StaticEntries.f_SetLen(3);
+	mp_StaticEntries[0] = "Add file system";
+	mp_StaticEntries[1] = "Create file system";
+	mp_StaticEntries[2] = "Unload all file systems";
+}
+
+int CFindRoot::f_GetNext(CFindData &_Data)
+{
+	_Data.m_LastWriteTime = _Data.m_LastAccessTime = _Data.m_CreationTime = CTime::fs_NowUTC();
+	_Data.m_FileSize = 0;
+	_Data.m_FileAttributes = 0;
+
+	if (mp_iCurrent < mp_StaticEntries.f_GetLen())
 	{
-		mp_Path = _Path;
-
-		if (mp_Path != "")
-			mp_Path = mp_Path + "/";
-
-		mp_pFileSystem = _pFileSystem;
-		mp_iCurrent = 0;
-		if (mp_pFileSystem->f_OpenFs())
-		{
-			try
-			{
-				mp_pFileSystem->m_pVirtualFS->f_EnumFiles(_Path, mp_Files);
-			}
-			catch (CException)
-			{
-			}
-		}
+		_Data.m_FileName = mp_StaticEntries[mp_iCurrent];
+		++mp_iCurrent;
+		return 1;
 	}
-
-	int f_GetNext(CFindData &_Data)
+	else
 	{
-		if (mp_iCurrent < mp_Files.f_GetLen())
-		{
-			_Data.m_FileAttributes = mp_pFileSystem->m_pVirtualFS->f_GetAttributes(mp_Path + mp_Files[mp_iCurrent]);
-			_Data.m_LastWriteTime = mp_pFileSystem->m_pVirtualFS->f_GetWriteTime(mp_Path + mp_Files[mp_iCurrent]);
-			_Data.m_LastAccessTime = mp_pFileSystem->m_pVirtualFS->f_GetAccessTime(mp_Path + mp_Files[mp_iCurrent]);
-			_Data.m_CreationTime = mp_pFileSystem->m_pVirtualFS->f_GetCreationTime(mp_Path + mp_Files[mp_iCurrent]);
-			_Data.m_FileSize = mp_pFileSystem->m_pVirtualFS->f_GetFileSize(mp_Path + mp_Files[mp_iCurrent]);
-			_Data.m_FileName = mp_Files[mp_iCurrent];
-			++mp_iCurrent;
+		if (mp_iCurrent == mp_StaticEntries.f_GetLen())
+			mp_iFileSystem = g_VfsWfx.m_FileSystems;
 
+		++mp_iCurrent;
+
+		if (mp_iFileSystem)
+		{
+			_Data.m_FileAttributes = EFileAttrib_Directory;
+			_Data.m_FileName = mp_iFileSystem->m_Name;
+			++mp_iFileSystem;
 			return 1;
 		}
 
 		return 0;
 	}
+}
+
+struct CFindFileSystem : public CFindInstance
+{
+	CFindFileSystem(CFileSystem *_pFileSystem, CStr const &_Path);
+
+	int f_GetNext(CFindData &_Data) override;
 
 private:
 	umint mp_iCurrent;
@@ -295,7 +264,46 @@ private:
 	CStr mp_Path;
 };
 
-CFileSystem *CVfsWfx::fp_GetFS(CStr _Path, CStr &_FsPath)
+CFindFileSystem::CFindFileSystem(CFileSystem *_pFileSystem, CStr const &_Path)
+{
+	mp_Path = _Path;
+
+	if (mp_Path != "")
+		mp_Path = mp_Path + "/";
+
+	mp_pFileSystem = _pFileSystem;
+	mp_iCurrent = 0;
+	if (mp_pFileSystem->f_OpenFs())
+	{
+		try
+		{
+			mp_pFileSystem->m_pVirtualFS->f_EnumFiles(_Path, mp_Files);
+		}
+		catch (CException)
+		{
+		}
+	}
+}
+
+int CFindFileSystem::f_GetNext(CFindData &_Data)
+{
+	if (mp_iCurrent < mp_Files.f_GetLen())
+	{
+		_Data.m_FileAttributes = mp_pFileSystem->m_pVirtualFS->f_GetAttributes(mp_Path + mp_Files[mp_iCurrent]);
+		_Data.m_LastWriteTime = mp_pFileSystem->m_pVirtualFS->f_GetWriteTime(mp_Path + mp_Files[mp_iCurrent]);
+		_Data.m_LastAccessTime = mp_pFileSystem->m_pVirtualFS->f_GetAccessTime(mp_Path + mp_Files[mp_iCurrent]);
+		_Data.m_CreationTime = mp_pFileSystem->m_pVirtualFS->f_GetCreationTime(mp_Path + mp_Files[mp_iCurrent]);
+		_Data.m_FileSize = mp_pFileSystem->m_pVirtualFS->f_GetFileSize(mp_Path + mp_Files[mp_iCurrent]);
+		_Data.m_FileName = mp_Files[mp_iCurrent];
+		++mp_iCurrent;
+
+		return 1;
+	}
+
+	return 0;
+}
+
+CFileSystem *CVfsWfx::fp_GetFS(CStr const &_Path, CStr &_FsPath)
 {
 	if (fg_StrLen(_Path) > 1)
 	{
@@ -324,12 +332,12 @@ CFileSystem *CVfsWfx::fp_GetFS(CStr _Path, CStr &_FsPath)
 
 void CVfsWfx::fp_UnloadAll()
 {
-	CFileSysIter Iter = m_FileSystems;
+	CFileSysIter iFileSystem = m_FileSystems;
 
-	while (Iter)
+	while (iFileSystem)
 	{
-		Iter->f_CloseFs();
-		++Iter;
+		iFileSystem->f_CloseFs();
+		++iFileSystem;
 	}
 }
 

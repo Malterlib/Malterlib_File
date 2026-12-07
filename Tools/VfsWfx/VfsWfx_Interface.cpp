@@ -5,7 +5,7 @@
 
 #include <windows.h>
 #include "fsplugin.h"
-#include "Proj/Msvc/resource.h"
+#include "Proj/MSVC/resource.h"
 
 #define DMibAllowCodeStandardViolations 1
 

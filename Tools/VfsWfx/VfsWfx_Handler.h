@@ -134,18 +134,16 @@ struct CFindInstance
 
 struct CFileSystem
 {
-	CStr m_Name;
-	CStr m_FileName;
-	CVirtualFS *m_pVirtualFS;
-	NFile::TCBinaryStreamFile<> *m_pFile;
-
 	struct CCompare
 	{
 		inline_small CStr const &operator () (CFileSystem const &_Node) const;
-		inline_small bool operator () (CStr const &_Left, CStr const &_Right) const;
+		inline_small COrdering_Strong operator () (CStr const &_Left, CStr const &_Right) const;
 	};
 
-	NMib::NIntrusive::TCAVLLink<> m_Link;
+	struct CFSReporter : public CVirtualFS::CCheckReporter
+	{
+		virtual void f_ReportError(NStr::CStr const &_Error);
+	};
 
 	CFileSystem();
 	~CFileSystem();
@@ -155,36 +153,29 @@ struct CFileSystem
 
 	void f_CloseFs();
 
-	struct CFSReporter : public CVirtualFS::CCheckReporter
-	{
-		virtual void f_ReportError(NStr::CStr const &_Error);
-	};
-
 	CVirtualFS::ECheckFSError f_CheckFSFixNewFS();
 	CVirtualFS::ECheckFSError f_CheckFS();
 	CVirtualFS::ECheckFSError f_CheckFSFix();
 
 	bool f_OpenFs();
+
+	CStr m_Name;
+	CStr m_FileName;
+	CVirtualFS *m_pVirtualFS;
+	NFile::TCBinaryStreamFile<> *m_pFile;
+
+	NMib::NIntrusive::TCAVLLink<> m_Link;
 };
 
 struct CVfsWfx
 {
 	typedef NIntrusive::TCAVLTree<&CFileSystem::m_Link, CFileSystem::CCompare>::CIterator CFileSysIter;
 
-	NIntrusive::TCAVLTree<&CFileSystem::m_Link, CFileSystem::CCompare> m_FileSystems;
-
-	FProgressProc m_fProgressProc;
-	FLogProc m_fLogProc;
-	FRequestProc m_fRequestProc;
-	aint m_PluginNumber;
-
-	CStr m_IniPath;
-
 	CVfsWfx();
 	~CVfsWfx();
 
 	aint f_Init(FProgressProc _fProgressProc, FLogProc _fLogProc, FRequestProc _fRequestProc, aint _PluginNumber);
-	void f_SetIniPath(CStr _Path);
+	void f_SetIniPath(CStr const &_Path);
 	void f_SaveSettings();
 	void f_LoadSettings();
 
@@ -202,9 +193,18 @@ struct CVfsWfx
 	int f_SetTimeAccess(ch16 const *_pRemoteName, CTime _Time);
 	int f_SetTimeWrite(ch16 const *_pRemoteName, CTime _Time);
 
+	NIntrusive::TCAVLTree<&CFileSystem::m_Link, CFileSystem::CCompare> m_FileSystems;
+
+	FProgressProc m_fProgressProc;
+	FLogProc m_fLogProc;
+	FRequestProc m_fRequestProc;
+	aint m_PluginNumber;
+
+	CStr m_IniPath;
+
 private:
 	void fp_UnloadAll();
-	CFileSystem *fp_GetFS(CStr _Path, CStr &_FsPath);
+	CFileSystem *fp_GetFS(CStr const &_Path, CStr &_FsPath);
 };
 
 extern CVfsWfx g_VfsWfx;

@@ -16,7 +16,7 @@
 #endif
 
 #include "windows.h"
-#include "Proj/Msvc/resource.h"
+#include "Proj/MSVC/resource.h"
 
 HINSTANCE g_pInstance = nullptr;
 

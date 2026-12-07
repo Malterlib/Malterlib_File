@@ -46,4 +46,8 @@
 	}
 
 	%Dependency "Lib_Malterlib"
+	%Dependency "comdlg32.lib"
+	{
+		Dependency.Type "Library"
+	}
 }
