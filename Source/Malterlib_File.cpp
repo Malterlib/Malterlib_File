@@ -2147,11 +2147,14 @@ namespace NMib::NFile
 
 		auto fSetAttributesOnLink = [&](NStr::CStr const &_Path, EFileAttrib _Attributes)
 			{
+				// Linux has no permissions on symbolic links: their mode is always 0777 and can't change.
+#ifndef DPlatformFamily_Linux
 				if ((fs_GetAttributesOnLink(_Path) & EFileAttrib_AllUnixPermissions) != (_Attributes & EFileAttrib_AllUnixPermissions))
 				{
 					bRet = true;
 					fs_SetAttributesOnLink(_Path, EFileAttrib_UnixAttributesValid | _Attributes);
 				}
+#endif
 			}
 		;
 
