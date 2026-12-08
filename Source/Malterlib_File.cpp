@@ -1215,7 +1215,7 @@ namespace NMib::NFile
 		NStream::CFilePos FileLen = File.f_GetLength();
 		if (NStream::CFilePos(_SourceData.f_GetLen()) != FileLen)
 			bChanged = true;
-		if (!bChanged)
+		if (!bChanged && FileLen > 0)
 		{
 			NContainer::CByteVector DestData;
 			DestData.f_SetLen(FileLen);
@@ -1242,7 +1242,7 @@ namespace NMib::NFile
 		NStream::CFilePos FileLen = File.f_GetLength();
 		if (NStream::CFilePos(_SourceData.f_GetLen()) != FileLen)
 			bChanged = true;
-		if (!bChanged)
+		if (!bChanged && FileLen > 0)
 		{
 			NContainer::CSecureByteVector DestData;
 			DestData.f_SetLen(FileLen);

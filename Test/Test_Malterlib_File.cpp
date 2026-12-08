@@ -2011,6 +2011,30 @@ namespace
 			DMibExpect(CFile::fs_ReadStringFromFile(TestDir / "Replaced/Inner.txt"), ==, "inner\n");
 		};
 
+		DMibTestSuite("Same As Empty File")
+		{
+			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestSameAsEmpty";
+			if (CFile::fs_FileExists(TestDir))
+				CFile::fs_DeleteDirectoryRecursive(TestDir, true);
+			auto Cleanup = g_OnScopeExit / [&]
+				{
+					if (CFile::fs_FileExists(TestDir))
+						CFile::fs_DeleteDirectoryRecursive(TestDir, true);
+				}
+			;
+
+			CFile::fs_CreateDirectory(TestDir);
+			CStr EmptyFile = TestDir / "Empty";
+			CFile::fs_WriteStringToFile(EmptyFile, "", false);
+
+			NContainer::CByteVector NonEmpty;
+			NonEmpty.f_Insert(uint8('a'));
+
+			DMibExpectTrue(CFile::fs_FileIsSame(NContainer::CByteVector(), EmptyFile));
+			DMibExpectTrue(CFile::fs_FileIsSame(NContainer::CSecureByteVector(), EmptyFile));
+			DMibExpectFalse(CFile::fs_FileIsSame(NonEmpty, EmptyFile));
+		};
+
 #ifndef DPlatformFamily_Windows
 		// Hard links share permissions, and CFile's ordinary attribute operations follow symbolic links.
 		DMibTestSuite("Diff Copy Delete Keeps Attributes")
