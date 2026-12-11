@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include <Mib/Test/Exception>
+#include <Mib/File/VirtualFS>
 
 using namespace NMib::NContainer;
 using namespace NMib::NStr;
@@ -2012,6 +2013,202 @@ namespace
 			DMibExpectTrue(CFile::fs_DiffCopyFileOrDirectory(TestDir / "Source", TestDir / "Replaced", nullptr, {}, 0.0f));
 			DMibExpect(CFile::fs_ReadStringFromFile(TestDir / "Replaced/Inner.txt"), ==, "inner\n");
 		};
+
+		// A tree extracted from an untrusted archive can contain a link to a protected file outside it.
+		DMibTestSuite("Delete Recursive Keeps Link Targets Protected")
+		{
+			// Windows creates file links only with the symbolic link privilege or in Developer Mode, and an emulated link would share the
+			// attributes of its target.
+			if (!CFile::fs_CanCreateSymbolicLink(EFileAttrib_File, ESymbolicLinkFlag_None))
+				return;
+
+			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestDeleteRecursiveLinkTarget";
+			fg_TestAddCleanupPath(TestDir);
+			auto fRemove = [&]
+				{
+					if (CFile::fs_FileExists(TestDir))
+						CFile::fs_DeleteDirectoryRecursive(TestDir, true);
+				}
+			;
+			fRemove();
+			auto Cleanup = g_OnScopeExit / [&]
+				{
+					fRemove();
+				}
+			;
+
+			CStr Outside = TestDir / "Outside";
+			CStr Tree = TestDir / "Tree";
+			CFile::fs_CreateDirectory(Tree / "Directory");
+			CFile::fs_WriteStringToFile(Outside, "outside\n", false);
+			// Removes the owner write permission on Linux, sets the immutable flag on macOS and the read-only attribute on Windows.
+			CFile::fs_MakeFileWritable(Outside, false);
+#ifndef DPlatformFamily_Windows
+			EFileAttrib Permissions
+				= EFileAttrib_UserRead
+				| EFileAttrib_UserWrite
+				| EFileAttrib_UserExecute
+				| EFileAttrib_GroupRead
+				| EFileAttrib_GroupWrite
+				| EFileAttrib_GroupExecute
+				| EFileAttrib_EveryoneRead
+				| EFileAttrib_EveryoneWrite
+				| EFileAttrib_EveryoneExecute
+			;
+			EFileAttrib OutsidePermissions = CFile::fs_GetAttributes(Outside) & Permissions;
+#endif
+
+			CFile::fs_CreateSymbolicLink(Outside, Tree / "Link", EFileAttrib_File, ESymbolicLinkFlag_None);
+			CFile::fs_CreateSymbolicLink(Outside, Tree / "Directory/Link", EFileAttrib_File, ESymbolicLinkFlag_None);
+#ifdef DPlatformFamily_macOS
+			// A link on macOS can have an immutable flag of its own, which refuses its deletion
+			CStr ProtectedLink = Tree / "Directory/Link";
+			CFile::fs_SetAttributesOnLink(ProtectedLink, CFile::fs_GetAttributesOnLink(ProtectedLink) | EFileAttrib_ReadOnly | EFileAttrib_UnixAttributesValid);
+			DMibAssertTrue((CFile::fs_GetAttributesOnLink(ProtectedLink) & EFileAttrib_ReadOnly) != EFileAttrib_None);
+#endif
+
+			CFile::fs_DeleteDirectoryRecursive(Tree, true);
+
+			DMibExpectFalse(CFile::fs_FileExists(Tree));
+			DMibAssertTrue(CFile::fs_FileExists(Outside, EFileAttrib_File));
+			DMibExpect(CFile::fs_ReadStringFromFile(Outside, true), ==, "outside\n");
+
+			EFileAttrib Attributes = CFile::fs_GetAttributes(Outside);
+			DMibExpectTrue((Attributes & EFileAttrib_ReadOnly) != EFileAttrib_None);
+#ifndef DPlatformFamily_Windows
+			DMibExpect(Attributes & Permissions, ==, OutsidePermissions);
+
+			{
+				// The mode belongs to the file that the hard links share. Without the owner write permission the file is read-only on Linux.
+				DMibTestPath("Read-only hard link as the root");
+				CStr HardLinkOutside = TestDir / "HardLinkOutside";
+				CStr HardLinkRoot = TestDir / "HardLinkRoot";
+				CFile::fs_WriteStringToFile(HardLinkOutside, "hard link\n", false);
+				CFile::fs_CreateHardLink(HardLinkOutside, HardLinkRoot);
+				EFileAttrib ReadOnlyPermissions = EFileAttrib_UserRead | EFileAttrib_GroupRead | EFileAttrib_EveryoneRead;
+				CFile::fs_SetAttributes(HardLinkOutside, ReadOnlyPermissions | EFileAttrib_UnixAttributesValid);
+				DMibAssert(CFile::fs_GetAttributes(HardLinkRoot) & Permissions, ==, ReadOnlyPermissions);
+
+				CFile::fs_DeleteDirectoryRecursive(HardLinkRoot, true);
+
+				DMibExpectFalse(CFile::fs_FileExists(HardLinkRoot));
+				DMibExpect(CFile::fs_GetAttributes(HardLinkOutside) & Permissions, ==, ReadOnlyPermissions);
+			}
+#endif
+
+#ifdef DPlatformFamily_macOS
+			{
+				DMibTestPath("Protected link as the root");
+				CStr RootLink = TestDir / "RootLink";
+				CFile::fs_CreateSymbolicLink(Outside, RootLink, EFileAttrib_File, ESymbolicLinkFlag_None);
+				CFile::fs_SetAttributesOnLink(RootLink, CFile::fs_GetAttributesOnLink(RootLink) | EFileAttrib_ReadOnly | EFileAttrib_UnixAttributesValid);
+
+				CFile::fs_DeleteDirectoryRecursive(RootLink, true);
+
+				DMibExpectFalse(CFile::fs_FileExists(RootLink));
+				DMibExpect(CFile::fs_GetAttributes(Outside) & Permissions, ==, OutsidePermissions);
+				DMibExpectTrue((CFile::fs_GetAttributes(Outside) & EFileAttrib_ReadOnly) != EFileAttrib_None);
+			}
+			// Root can delete entries even when the directory's write permission is removed.
+			if (NSys::fg_UserManagement_GetProcessEffectiveUser() != "0")
+			{
+				DMibTestPath("Protected link in unwritable directory");
+				CStr Locked = TestDir / "Locked";
+				CStr LockedLink = Locked / "Link";
+				CFile::fs_CreateDirectory(Locked);
+				CFile::fs_CreateSymbolicLink(Outside, LockedLink, EFileAttrib_File, ESymbolicLinkFlag_None);
+				CFile::fs_SetAttributesOnLink(LockedLink, CFile::fs_GetAttributesOnLink(LockedLink) | EFileAttrib_ReadOnly | EFileAttrib_UnixAttributesValid);
+				CFile::fs_SetAttributes(Locked, EFileAttrib_UnixAttributesValid | EFileAttrib_UserRead | EFileAttrib_UserExecute);
+				auto Unlock = g_OnScopeExit / [&]
+					{
+						CFile::fs_SetAttributes(Locked, EFileAttrib_UnixAttributesValid | EFileAttrib_UserRead | EFileAttrib_UserWrite | EFileAttrib_UserExecute);
+					}
+				;
+
+				DMibExpectExceptionType(CFile::fs_DeleteDirectoryRecursive(Locked, true), CExceptionFile);
+				DMibExpectTrue((CFile::fs_GetAttributesOnLink(LockedLink) & EFileAttrib_ReadOnly) != EFileAttrib_None);
+			}
+#endif
+		};
+
+#ifndef DPlatformFamily_Windows
+		// The destination of a copy can hold links, also ones whose targets are missing, which the copy replaces without changing their targets
+		DMibTestSuite("Copy With Attributes Replaces Destination Links")
+		{
+			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestCopyReplacesDestinationLinks";
+			fg_TestAddCleanupPath(TestDir);
+			auto fRemove = [&]
+				{
+					if (CFile::fs_FileExists(TestDir))
+						CFile::fs_DeleteDirectoryRecursive(TestDir, true);
+				}
+			;
+			fRemove();
+			auto Cleanup = g_OnScopeExit / [&]
+				{
+					fRemove();
+				}
+			;
+
+			CStr Outside = TestDir / "Outside";
+			CStr Source = TestDir / "Source";
+			CStr Destination = TestDir / "Destination";
+			CFile::fs_CreateDirectory(Source);
+			CFile::fs_CreateDirectory(Destination);
+			CFile::fs_WriteStringToFile(Source / "Live.txt", "live\n", false);
+			CFile::fs_WriteStringToFile(Source / "Dangling.txt", "dangling\n", false);
+			CFile::fs_WriteStringToFile(Outside, "outside\n", false);
+			// Removes the owner write permission on Linux and sets the immutable flag on macOS
+			CFile::fs_MakeFileWritable(Outside, false);
+			EFileAttrib OutsideAttributes = CFile::fs_GetAttributes(Outside);
+
+			CFile::fs_CreateSymbolicLink(Outside, Destination / "Live.txt", EFileAttrib_File, ESymbolicLinkFlag_None);
+			CFile::fs_CreateSymbolicLink(TestDir / "Missing", Destination / "Dangling.txt", EFileAttrib_File, ESymbolicLinkFlag_None);
+#	ifdef DPlatformFamily_macOS
+			// A link on macOS can have an immutable flag of its own, which refuses its replacement
+			CStr ProtectedLink = Destination / "Live.txt";
+			CFile::fs_SetAttributesOnLink(ProtectedLink, CFile::fs_GetAttributesOnLink(ProtectedLink) | EFileAttrib_ReadOnly | EFileAttrib_UnixAttributesValid);
+			DMibAssertTrue((CFile::fs_GetAttributesOnLink(ProtectedLink) & EFileAttrib_ReadOnly) != EFileAttrib_None);
+#	endif
+
+			CFileSystemInterface_Disk DiskFileSystem;
+			DiskFileSystem.f_CopyFilesWithAttribs(Source / "*", DiskFileSystem, Destination);
+
+			for (auto &Name : {CStr("Live.txt"), CStr("Dangling.txt")})
+			{
+				DMibTestPath(Name);
+				DMibExpect(CFile::fs_GetAttributesOnLink(Destination / Name) & EFileAttrib_Link, ==, EFileAttrib_None);
+				DMibExpect(CFile::fs_ReadStringFromFile(Destination / Name, true), ==, CFile::fs_ReadStringFromFile(Source / Name, true));
+			}
+
+			DMibExpect(CFile::fs_ReadStringFromFile(Outside, true), ==, "outside\n");
+			DMibExpect(CFile::fs_GetAttributes(Outside), ==, OutsideAttributes);
+			DMibExpectFalse(CFile::fs_FileExists(TestDir / "Missing"));
+
+#	ifdef DPlatformFamily_macOS
+			// Root can delete entries even when the directory's write permission is removed.
+			if (NSys::fg_UserManagement_GetProcessEffectiveUser() != "0")
+			{
+				DMibTestPath("Protected link in unwritable directory");
+				CStr Locked = TestDir / "Locked";
+				CStr LockedLink = Locked / "Live.txt";
+				CFile::fs_CreateDirectory(Locked);
+				CFile::fs_CreateSymbolicLink(Outside, LockedLink, EFileAttrib_File, ESymbolicLinkFlag_None);
+				CFile::fs_SetAttributesOnLink(LockedLink, CFile::fs_GetAttributesOnLink(LockedLink) | EFileAttrib_ReadOnly | EFileAttrib_UnixAttributesValid);
+				CFile::fs_SetAttributes(Locked, EFileAttrib_UnixAttributesValid | EFileAttrib_UserRead | EFileAttrib_UserExecute);
+				auto Unlock = g_OnScopeExit / [&]
+					{
+						CFile::fs_SetAttributes(Locked, EFileAttrib_UnixAttributesValid | EFileAttrib_UserRead | EFileAttrib_UserWrite | EFileAttrib_UserExecute);
+					}
+				;
+
+				DMibExpectExceptionType(DiskFileSystem.f_CopyFilesWithAttribs(Source / "Live.txt", DiskFileSystem, Locked), CExceptionFile);
+				DMibExpectTrue((CFile::fs_GetAttributesOnLink(LockedLink) & EFileAttrib_ReadOnly) != EFileAttrib_None);
+				DMibExpect(CFile::fs_GetAttributes(Outside), ==, OutsideAttributes);
+			}
+#	endif
+		};
+#endif
 
 		DMibTestSuite("Same As Empty File")
 		{
