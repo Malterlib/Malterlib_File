@@ -115,6 +115,67 @@ namespace
 				DMibExpectTrue(CFileBeneath::fs_GetType(Root, "Links") == EFileBeneathType::mc_None);
 			};
 
+			DMibTestCategory("AbortDelete")
+			{
+				for (CStr Directory : {"Abort/A", "Abort/B"})
+				{
+					for (umint iFile = 0; iFile < 5; ++iFile)
+						CFileBeneath::fs_WriteStringToFile(Root, Directory / CStr("File{}.txt"_f << iFile), "x");
+				}
+				CFileBeneath::fs_WriteStringToFile(Root, "Abort/File.txt", "x");
+
+				auto fCountFiles = [&]
+					{
+						return CFile::fs_FindFiles(Root / "Abort/*", EFileAttrib_File, true).f_GetLen();
+					}
+				;
+
+				DMibAssert(fCountFiles(), ==, 11);
+
+				umint nChecks = 0;
+				umint nAbortAtCheck = 0;
+				auto fDelete = [&]
+					{
+						nChecks = 0;
+						CFileBeneath::fs_DeleteRecursive
+							(
+								Root
+								, "Abort"
+								, [&]
+								{
+									if (++nChecks == nAbortAtCheck)
+										DMibError("Aborted by the test");
+								}
+							)
+						;
+					}
+				;
+
+				// The first check visits "Abort". The third throws while listing the second child, before any deletion.
+				{
+					DMibTestPath("Listing");
+					nAbortAtCheck = 3;
+					DMibExpectException(fDelete(), DMibErrorInstance("Aborted by the test"));
+					DMibExpect(nChecks, ==, 3);
+					DMibExpect(fCountFiles(), ==, 11);
+				}
+
+				// The 14 entries, 13 child names and 3 directory removals account for 30 checks. The last precedes removal of "Abort".
+				{
+					DMibTestPath("DirectoryRemoval");
+					nAbortAtCheck = 30;
+					DMibExpectException(fDelete(), DMibErrorInstance("Aborted by the test"));
+					DMibExpect(nChecks, ==, 30);
+					DMibExpectTrue(CFileBeneath::fs_GetType(Root, "Abort") == EFileBeneathType::mc_Directory);
+					DMibExpectTrue(CFile::fs_FindFiles(Root / "Abort/*", EFileAttrib_File | EFileAttrib_Directory, true).f_IsEmpty());
+				}
+
+				nAbortAtCheck = 0;
+				fDelete();
+				DMibExpect(nChecks, ==, 2);
+				DMibExpectTrue(CFileBeneath::fs_GetType(Root, "Abort") == EFileBeneathType::mc_None);
+			};
+
 			DMibTestCategory("LongName")
 			{
 				// The temporary file of a write isn't named after the target, so a name as long as a name can be is writable
