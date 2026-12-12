@@ -115,6 +115,69 @@ namespace
 				DMibExpectTrue(CFileBeneath::fs_GetType(Root, "Links") == EFileBeneathType::mc_None);
 			};
 
+			DMibTestCategory("AbortDelete")
+			{
+				for (CStr Directory : {"Abort/A", "Abort/B"})
+				{
+					for (umint iFile = 0; iFile < 5; ++iFile)
+						CFileBeneath::fs_WriteStringToFile(Root, Directory / CStr("File{}.txt"_f << iFile), "x");
+				}
+				CFileBeneath::fs_WriteStringToFile(Root, "Abort/File.txt", "x");
+
+				auto fCountFiles = [&]
+					{
+						return CFile::fs_FindFiles(Root / "Abort/*", EFileAttrib_File, true).f_GetLen();
+					}
+				;
+
+				DMibAssert(fCountFiles(), ==, 11);
+
+				umint nChecks = 0;
+				umint nAbortAtCheck = 0;
+				auto fDelete = [&]
+					{
+						nChecks = 0;
+						CFileBeneath::fs_DeleteRecursive
+							(
+								Root
+								, "Abort"
+								, [&]
+								{
+									if (++nChecks == nAbortAtCheck)
+										DMibError("Aborted by the test");
+								}
+							)
+						;
+					}
+				;
+
+				// The checks of a whole deletion are: one for each of the 14 entries, one for each of the 13 names the three directories list,
+				// and one before each of the three directories is removed. "Abort" is checked first and lists its three names next.
+				{
+					DMibTestPath("Listing");
+					nAbortAtCheck = 3;
+					DMibExpectException(fDelete(), DMibErrorInstance("Aborted by the test"));
+					DMibExpect(nChecks, ==, 3);
+					DMibExpect(fCountFiles(), ==, 11);
+				}
+
+				// The last check comes before "Abort" is removed, after everything in it was deleted
+				{
+					DMibTestPath("DirectoryRemoval");
+					nAbortAtCheck = 30;
+					DMibExpectException(fDelete(), DMibErrorInstance("Aborted by the test"));
+					DMibExpect(nChecks, ==, 30);
+					DMibExpectTrue(CFileBeneath::fs_GetType(Root, "Abort") == EFileBeneathType::mc_Directory);
+					DMibExpectTrue(CFile::fs_FindFiles(Root / "Abort/*", EFileAttrib_File | EFileAttrib_Directory, true).f_IsEmpty());
+				}
+
+				// A deletion run again deletes what the aborted one left
+				nAbortAtCheck = 0;
+				fDelete();
+				DMibExpect(nChecks, ==, 2);
+				DMibExpectTrue(CFileBeneath::fs_GetType(Root, "Abort") == EFileBeneathType::mc_None);
+			};
+
 			DMibTestCategory("LongName")
 			{
 				// The temporary file of a write isn't named after the target, so a name as long as a name can be is writable

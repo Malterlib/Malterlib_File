@@ -249,8 +249,11 @@ namespace NMib::NFile
 			DMibErrorFile("Failed to rename '{}': {}"_f << _Description << NMib::NPlatform::fg_ErrnoString<CStr>(errno));
 		}
 
-		void fg_DeleteRecursiveAt(int _Directory, CStr const &_Name, CStr const &_Description)
+		void fg_DeleteRecursiveAt(int _Directory, CStr const &_Name, CStr const &_Description, NFunction::TCFunctionNoAlloc<void ()> const &_fCheckAbort)
 		{
+			if (_fCheckAbort)
+				_fCheckAbort();
+
 			struct stat Stat;
 			if (::fstatat(_Directory, _Name.f_GetStr(), &Stat, AT_SYMLINK_NOFOLLOW) != 0)
 			{
@@ -272,31 +275,44 @@ namespace NMib::NFile
 			if (Descriptor < 0)
 				DMibErrorFile("Failed to open '{}': {}"_f << _Description << NMib::NPlatform::fg_ErrnoString<CStr>(errno));
 
+			CDescriptor Directory(Descriptor);
+
 			TCVector<CStr> Names;
 			{
-				int ListDescriptor = ::fcntl(Descriptor, F_DUPFD_CLOEXEC, 0);
+				int ListDescriptor = ::fcntl(Directory.m_Descriptor, F_DUPFD_CLOEXEC, 0);
 				DIR *pDirectory = ListDescriptor >= 0 ? ::fdopendir(ListDescriptor) : nullptr;
 				if (!pDirectory)
 				{
+					int Error = errno;
 					if (ListDescriptor >= 0)
 						::close(ListDescriptor);
-					::close(Descriptor);
-					DMibErrorFile("Failed to list '{}': {}"_f << _Description << NMib::NPlatform::fg_ErrnoString<CStr>(errno));
+					DMibErrorFile("Failed to list '{}': {}"_f << _Description << NMib::NPlatform::fg_ErrnoString<CStr>(Error));
 				}
+
+				auto CloseDirectory = g_OnScopeExit / [pDirectory]
+					{
+						::closedir(pDirectory);
+					}
+				;
 
 				while (auto *pEntry = ::readdir(pDirectory))
 				{
 					CStr Name = pEntry->d_name;
-					if (Name != "." && Name != "..")
-						Names.f_Insert(Name);
-				}
+					if (Name == "." || Name == "..")
+						continue;
 
-				::closedir(pDirectory);
+					if (_fCheckAbort)
+						_fCheckAbort();
+
+					Names.f_Insert(Name);
+				}
 			}
 
-			CDescriptor Directory(Descriptor);
 			for (auto &Name : Names)
-				fg_DeleteRecursiveAt(Directory.m_Descriptor, Name, _Description / Name);
+				fg_DeleteRecursiveAt(Directory.m_Descriptor, Name, _Description / Name, _fCheckAbort);
+
+			if (_fCheckAbort)
+				_fCheckAbort();
 
 			if (::unlinkat(_Directory, _Name.f_GetStr(), AT_REMOVEDIR) != 0 && errno != ENOENT)
 				DMibErrorFile("Failed to delete the directory '{}': {}"_f << _Description << NMib::NPlatform::fg_ErrnoString<CStr>(errno));
@@ -609,7 +625,9 @@ namespace NMib::NFile
 	}
 
 	/// Deletes a file or a directory tree under the root. Links inside are deleted as links, never followed.
-	void CFileBeneath::fs_DeleteRecursive(CStr const &_Root, CStr const &_RelativePath)
+	/// _fCheckAbort runs before each entry is deleted, for each name a directory lists and before a directory is removed, and aborts the deletion by
+	/// throwing, which leaves the entries not yet deleted in place.
+	void CFileBeneath::fs_DeleteRecursive(CStr const &_Root, CStr const &_RelativePath, NFunction::TCFunctionNoAlloc<void ()> const &_fCheckAbort)
 	{
 		auto Components = fs_SplitRelativePath(_RelativePath);
 		if (Components.f_IsEmpty())
@@ -628,7 +646,7 @@ namespace NMib::NFile
 			throw;
 		}
 
-		fg_DeleteRecursiveAt(Directory.m_Descriptor, Components.f_GetLast(), _Root / _RelativePath);
+		fg_DeleteRecursiveAt(Directory.m_Descriptor, Components.f_GetLast(), _Root / _RelativePath, _fCheckAbort);
 	}
 
 	/// An empty _Owner or _Group preserves the corresponding owner or group. If both are empty, this function returns before checking the path.
@@ -739,7 +757,7 @@ namespace NMib::NFile
 		DMibErrorFile("CFileBeneath isn't supported on Windows");
 	}
 
-	void CFileBeneath::fs_DeleteRecursive(CStr const &_Root, CStr const &_RelativePath)
+	void CFileBeneath::fs_DeleteRecursive(CStr const &_Root, CStr const &_RelativePath, NFunction::TCFunctionNoAlloc<void ()> const &_fCheckAbort)
 	{
 		DMibErrorFile("CFileBeneath isn't supported on Windows");
 	}
