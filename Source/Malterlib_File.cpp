@@ -71,7 +71,7 @@ namespace NMib::NFile
 		void fg_FindFilesLeaf
 			(
 				NStr::CStr const &_FindPath
-				, NFunction::TCFunctionNoAlloc<bool (NStr::CStr const &_FileName, EFileAttrib _Attribs, bool _bPreRecurse)> const &_fFoundFile
+				, DMibRunsGivenFunctionInPlace NFunction::TCFunctionNoAlloc<bool (NStr::CStr const &_FileName, EFileAttrib _Attribs, bool _bPreRecurse)> const &_fFoundFile
 				, bool _bCatchExceptions
 				, NFunction::TCFunctionNoAlloc<void ()> const &_fCheckAbort
 			)
@@ -121,7 +121,7 @@ namespace NMib::NFile
 			(
 				NStr::CStr const &_Path
 				, NStr::CStr const &_Pattern
-				, NFunction::TCFunctionNoAlloc<bool (NStr::CStr const &_FileName, EFileAttrib _Attribs, bool _bPreRecurse)> const &_fFoundFile
+				, DMibRunsGivenFunctionInPlace NFunction::TCFunctionNoAlloc<bool (NStr::CStr const &_FileName, EFileAttrib _Attribs, bool _bPreRecurse)> const &_fFoundFile
 				, bool _bCatchExceptions
 				, NFunction::TCFunctionNoAlloc<void ()> const &_fCheckAbort
 			)
@@ -177,7 +177,7 @@ namespace NMib::NFile
 		void fg_FindFiles
 			(
 				NStr::CStr const &_FindPath
-				, NFunction::TCFunctionNoAlloc<bool (NStr::CStr const &_FileName, EFileAttrib _Attribs, bool _bPreRecurse)> const &_fFoundFile
+				, DMibRunsGivenFunctionInPlace NFunction::TCFunctionNoAlloc<bool (NStr::CStr const &_FileName, EFileAttrib _Attribs, bool _bPreRecurse)> const &_fFoundFile
 				, bool _bCatchExceptions
 				, bool _bRecursive
 				, NFunction::TCFunctionNoAlloc<void ()> const &_fCheckAbort = {}
@@ -1340,7 +1340,11 @@ namespace NMib::NFile
 			, NStr::CStr const &_ToFileName
 			, NTime::CTime const &_FileTime
 			, EFileAttrib _AddAttribs
-			, NFunction::TCFunction<EDiffCopyChangeAction (EDiffCopyChange _Change, NStr::CStr const &_Source, NStr::CStr const &_Destination, NStr::CStr const &_Link)> const &_fOnChange
+			, DMibRunsGivenFunctionInPlace NFunction::TCFunction
+			<
+				EDiffCopyChangeAction (EDiffCopyChange _Change, NStr::CStr const &_Source, NStr::CStr const &_Destination, NStr::CStr const &_Link)
+			>
+			const &_fOnChange
 			, bool _bRemoveWriteProtection
 			, bool _bSourceDataValid
 			, CUniqueFileIdentifier const *_pExpectedSourceIdentity
@@ -1559,7 +1563,11 @@ namespace NMib::NFile
 			NStr::CStr const &_FromFileName
 			, NStr::CStr const &_ToFileName
 			, bool _bCopyDate
-			, NFunction::TCFunction<EDiffCopyChangeAction (EDiffCopyChange _Change, NStr::CStr const &_Source, NStr::CStr const &_Destination, NStr::CStr const &_Link)> const &_fOnChange
+			, DMibRunsGivenFunctionInPlace NFunction::TCFunction
+			<
+				EDiffCopyChangeAction (EDiffCopyChange _Change, NStr::CStr const &_Source, NStr::CStr const &_Destination, NStr::CStr const &_Link)
+			>
+			const &_fOnChange
 			, bool _bRemoveWriteProtection
 		)
 		-> bool
@@ -1957,7 +1965,7 @@ namespace NMib::NFile
 	void CFile::fs_FindFilesGeneral
 		(
 			NStr::CStr const &_FindPath
-			, NFunction::TCFunction<bool (NStr::CStr const &_FileName, EFileAttrib _Attribs, bool _bPreRecurse)> const &_fFoundFile
+			, DMibRunsGivenFunctionInPlace NFunction::TCFunction<bool (NStr::CStr const &_FileName, EFileAttrib _Attribs, bool _bPreRecurse)> const &_fFoundFile
 			, bool _bRecurse
 		)
 	{
@@ -3172,7 +3180,11 @@ namespace NMib::NFile
 		(
 			NStr::CStr const &_Source
 			, NStr::CStr const &_Destination
-			, NFunction::TCFunction<EDiffCopyChangeAction (EDiffCopyChange _Change, NStr::CStr const &_Source, NStr::CStr const &_Destination, NStr::CStr const &_Link)> const &_fOnChange
+			, DMibRunsGivenFunctionInPlace NFunction::TCFunction
+			<
+				EDiffCopyChangeAction (EDiffCopyChange _Change, NStr::CStr const &_Source, NStr::CStr const &_Destination, NStr::CStr const &_Link)
+			>
+			const &_fOnChange
 			, NContainer::TCVector<NStr::CStr> const &_ExcludePatterns
 		)
 		-> bool
@@ -3383,7 +3395,11 @@ namespace NMib::NFile
 		(
 			NStr::CStr const &_Source
 			, NStr::CStr const &_Destination
-			, NFunction::TCFunction<EDiffCopyChangeAction (EDiffCopyChange _Change, NStr::CStr const &_Source, NStr::CStr const &_Destination, NStr::CStr const &_Link)> const &_fOnChange
+			, DMibRunsGivenFunctionInPlace NFunction::TCFunction
+			<
+				EDiffCopyChangeAction (EDiffCopyChange _Change, NStr::CStr const &_Source, NStr::CStr const &_Destination, NStr::CStr const &_Link)
+			>
+			const &_fOnChange
 			, NContainer::TCVector<NStr::CStr> const &_ExcludePatterns
 			, fp32 _Timeout
 		)
