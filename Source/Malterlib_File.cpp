@@ -3070,7 +3070,10 @@ namespace NMib::NFile
 			EFileAttrib _SourceAttribs
 			, NStr::CStr const &_Source
 			, NStr::CStr const &_Destination
-			, NFunction::TCFunction<EDiffCopyChangeAction (CFile::EDiffCopyChange _Change, NStr::CStr const &_Source, NStr::CStr const &_Destination, NStr::CStr const &_Link)>
+			, DMibRunsGivenFunctionInPlace NFunction::TCFunction
+			<
+				EDiffCopyChangeAction (CFile::EDiffCopyChange _Change, NStr::CStr const &_Source, NStr::CStr const &_Destination, NStr::CStr const &_Link)
+			>
 			const &_fOnChange
 		)
 		-> bool
