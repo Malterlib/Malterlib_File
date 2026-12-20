@@ -1169,7 +1169,7 @@ namespace NMib::NFile
 		return pCache;
 	}
 
-	void CVirtualFS::CDirectoryCache::f_ReturnDirectory(CDirectoryCacheEntry *_pEntry)
+	void CVirtualFS::CDirectoryCache::f_ReturnDirectory(DMibUnlinksEntry CDirectoryCacheEntry *_pEntry)
 	{
 		f_ReturnCacheEntry(_pEntry);
 	}

@@ -394,7 +394,7 @@ namespace NMib::NFile
 			CDirectoryCacheEntry *f_GetDirectoryCommon(NStr::CStr const &_Path);
 			CDirectoryCacheEntry *f_GetDirectory(NStr::CStr const &_Path);
 			CDirectoryCacheEntry *f_GetNewDirectory(NStr::CStr const &_Path);
-			void f_ReturnDirectory(CDirectoryCacheEntry *_pEntry);
+			void f_ReturnDirectory(DMibUnlinksEntry CDirectoryCacheEntry *_pEntry);
 			void f_RemoveCacheEntry(CDirectoryCacheEntry *_pEntry);
 			void f_MakeSpace(umint _Space);
 			void f_SetCacheSize(umint _Size);
