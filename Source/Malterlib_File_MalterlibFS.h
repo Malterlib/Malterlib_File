@@ -346,7 +346,7 @@ namespace NMib::NFile
 			void f_RemoveCacheEntry(CClusterCacheEntry *_pEntry);
 			void f_MakeSpace(umint _Space);
 			CClusterCacheEntry *f_GetCluster(CClusterID _Cluster);
-			void f_ReturnCluster(CClusterCacheEntry *_pCluster);
+			void f_ReturnCluster(DMibUnlinksEntry CClusterCacheEntry *_pCluster);
 
 			CVirtualFS *m_pVirtualFS;
 
@@ -390,7 +390,7 @@ namespace NMib::NFile
 			CDirectoryCacheEntry *f_GetExistingCacheEntry(CClusterID _DirectoryCluster, NStr::CStr const &_Path);
 
 			CDirectoryCacheEntry *f_GetCacheEntry(CDirectoryCacheEntry *_pParentEntry, NStr::CStr const &_CurrentPath);
-			void f_ReturnCacheEntry(CDirectoryCacheEntry *_pEntry);
+			void f_ReturnCacheEntry(DMibUnlinksEntry CDirectoryCacheEntry *_pEntry);
 			CDirectoryCacheEntry *f_GetDirectoryCommon(NStr::CStr const &_Path);
 			CDirectoryCacheEntry *f_GetDirectory(NStr::CStr const &_Path);
 			CDirectoryCacheEntry *f_GetNewDirectory(NStr::CStr const &_Path);

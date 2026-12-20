@@ -940,7 +940,7 @@ namespace NMib::NFile
 		return pCache;
 	}
 
-	void CVirtualFS::CClusterCache::f_ReturnCluster(CClusterCacheEntry *_pCluster)
+	void CVirtualFS::CClusterCache::f_ReturnCluster(DMibUnlinksEntry CClusterCacheEntry *_pCluster)
 	{
 		if (_pCluster->m_RefCount == 1)
 		{
@@ -1061,7 +1061,7 @@ namespace NMib::NFile
 		return f_GetCacheEntry(pCache, CurrentPath);
 	}
 
-	void CVirtualFS::CDirectoryCache::f_ReturnCacheEntry(CDirectoryCacheEntry *_pEntry)
+	void CVirtualFS::CDirectoryCache::f_ReturnCacheEntry(DMibUnlinksEntry CDirectoryCacheEntry *_pEntry)
 	{
 		if ((--_pEntry->m_RefCount) == 0)
 		{
