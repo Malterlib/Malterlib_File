@@ -37,9 +37,9 @@ namespace NMib::NFile
 
 		~CMalterlibPatchEncodeHelper();
 
-		void f_MapOrig(NContainer::CByteVector const &_Orig);
+		void f_MapOrig(DMibKeepsArgument NContainer::CByteVector const &_Orig);
 
-		void f_CreatePatchData(NContainer::CByteVector const &_Orig, NContainer::CByteVector const &_Changed, NStream::TCBinaryStreamMemory<> &_Stream);
+		void f_CreatePatchData(NContainer::CByteVector const &_Orig, DMibKeepsArgument NContainer::CByteVector const &_Changed, NStream::TCBinaryStreamMemory<> &_Stream);
 
 		static constexpr umint mc_MapLength = 64;
 
@@ -137,7 +137,7 @@ namespace NMib::NFile
 		}
 	}
 
-	void CMalterlibPatchEncodeHelper::f_MapOrig(NContainer::CByteVector const &_Orig)
+	void CMalterlibPatchEncodeHelper::f_MapOrig(DMibKeepsArgument NContainer::CByteVector const &_Orig)
 	{
 		uint8 const *pOrig = _Orig.f_GetArray();
 		if (!pOrig)
@@ -182,7 +182,12 @@ namespace NMib::NFile
 		}
 	}
 
-	void CMalterlibPatchEncodeHelper::f_CreatePatchData(NContainer::CByteVector const &_Orig, NContainer::CByteVector const &_Changed, NStream::TCBinaryStreamMemory<> &_Stream)
+	void CMalterlibPatchEncodeHelper::f_CreatePatchData
+		(
+			NContainer::CByteVector const &_Orig
+			, DMibKeepsArgument NContainer::CByteVector const &_Changed
+			, NStream::TCBinaryStreamMemory<> &_Stream
+		)
 	{
 		m_pFindData = _Changed.f_GetArray();
 		m_FindLen = _Changed.f_GetLen();

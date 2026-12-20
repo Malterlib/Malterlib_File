@@ -24,17 +24,17 @@ namespace NMib::NFile
 		return Cluster;
 	}
 
-	inline CVirtualFS::CClusterID const &CVirtualFS::CClusterCacheEntry::CCompare::operator () (CClusterCacheEntry const &_Node) const
+	inline CVirtualFS::CClusterID const &CVirtualFS::CClusterCacheEntry::CCompare::operator () (DMibReturnsPart() CClusterCacheEntry const &_Node) const
 	{
 		return _Node.m_ClusterID;
 	}
 
-	inline NStr::CStr const &CVirtualFS::CDirectoryCacheEntry::CCompare::operator () (CDirectoryCacheEntry const &_Node) const
+	inline NStr::CStr const &CVirtualFS::CDirectoryCacheEntry::CCompare::operator () (DMibReturnsPart() CDirectoryCacheEntry const &_Node) const
 	{
 		return _Node.m_FullPath;
 	}
 
-	inline CVirtualFS::CClusterID const &CVirtualFS::CFileInternal::CCompare::operator () (CFileInternal const &_Node) const
+	inline CVirtualFS::CClusterID const &CVirtualFS::CFileInternal::CCompare::operator () (DMibReturnsPart() CFileInternal const &_Node) const
 	{
 		return _Node.m_FileDescriptorID;
 	}

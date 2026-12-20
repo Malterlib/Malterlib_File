@@ -8,7 +8,7 @@ namespace NAOCC
 	umint g_nExeFSBytes = 0;
 	uint8 const *g_pExeFSBytes = nullptr;
 
-	void fg_SetExeFSData(int _nBytes, void const *_pData)
+	void fg_SetExeFSData(int _nBytes, DMibKeepsArgument void const *_pData)
 	{
 		g_nExeFSBytes = _nBytes;
 		g_pExeFSBytes = (uint8 const *)_pData;

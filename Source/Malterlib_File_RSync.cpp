@@ -1151,7 +1151,7 @@ namespace NMib::NFile
 		{
 			struct CCompare
 			{
-				inline_small CHashDigest_SHA256_16 const &operator () (CInnerHash const &_Node) const;
+				inline_small CHashDigest_SHA256_16 const &operator () (DMibReturnsPart() CInnerHash const &_Node) const;
 			};
 
 			CInnerHash(CHashDigest_SHA256_16 const &_Hash);
@@ -1168,7 +1168,7 @@ namespace NMib::NFile
 		{
 			struct CCompare
 			{
-				inline_small uint32 const &operator () (COuterHash const &_Node) const;
+				inline_small uint32 const &operator () (DMibReturnsPart() COuterHash const &_Node) const;
 			};
 
 			COuterHash(uint32 _RunningHash);
@@ -1817,7 +1817,7 @@ namespace NMib::NFile
 		return true;
 	}
 
-	CHashDigest_SHA256_16 const &CRSyncClient::CImplementation::CInnerHash::CCompare::operator () (CInnerHash const &_Node) const
+	CHashDigest_SHA256_16 const &CRSyncClient::CImplementation::CInnerHash::CCompare::operator () (DMibReturnsPart() CInnerHash const &_Node) const
 	{
 		return _Node.m_Hash;
 	}
@@ -1827,7 +1827,7 @@ namespace NMib::NFile
 	{
 	}
 
-	uint32 const &CRSyncClient::CImplementation::COuterHash::CCompare::operator () (COuterHash const &_Node) const
+	uint32 const &CRSyncClient::CImplementation::COuterHash::CCompare::operator () (DMibReturnsPart() COuterHash const &_Node) const
 	{
 		return _Node.m_RunningHash;
 	}

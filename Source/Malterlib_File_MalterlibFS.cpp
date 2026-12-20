@@ -17,7 +17,7 @@ namespace NMib::NFile
 		{
 			struct CCompareFileClusterID
 			{
-				inline_small CVirtualFS::CClusterID const &operator () (CFile const &_Node) const;
+				inline_small CVirtualFS::CClusterID const &operator () (DMibReturnsPart() CFile const &_Node) const;
 			};
 
 			struct CCompareDirectoryID
@@ -100,7 +100,7 @@ namespace NMib::NFile
 		uint32 mp_Version;
 	};
 
-	CVirtualFS::CClusterID const &CVirtualFS_FixFSFileTree::CFile::CCompareFileClusterID::operator () (CFile const &_Node) const
+	CVirtualFS::CClusterID const &CVirtualFS_FixFSFileTree::CFile::CCompareFileClusterID::operator () (DMibReturnsPart() CFile const &_Node) const
 	{
 		return _Node.m_FileClusterID;
 	}

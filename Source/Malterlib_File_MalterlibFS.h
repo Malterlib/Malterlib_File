@@ -311,7 +311,7 @@ namespace NMib::NFile
 		{
 			struct CCompare
 			{
-				inline_small CClusterID const &operator () (CClusterCacheEntry const &_Node) const;
+				inline_small CClusterID const &operator () (DMibReturnsPart() CClusterCacheEntry const &_Node) const;
 			};
 
 			CClusterCacheEntry();
@@ -362,7 +362,7 @@ namespace NMib::NFile
 		{
 			struct CCompare
 			{
-				inline_small NStr::CStr const &operator () (CDirectoryCacheEntry const &_Node) const;
+				inline_small NStr::CStr const &operator () (DMibReturnsPart() CDirectoryCacheEntry const &_Node) const;
 			};
 
 			CDirectoryCacheEntry();
@@ -412,7 +412,7 @@ namespace NMib::NFile
 		{
 			struct CCompare
 			{
-				inline_small CClusterID const &operator () (CFileInternal const &_Node) const;
+				inline_small CClusterID const &operator () (DMibReturnsPart() CFileInternal const &_Node) const;
 			};
 
 			struct CClusterCache
