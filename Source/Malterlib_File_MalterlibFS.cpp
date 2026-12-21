@@ -1321,7 +1321,7 @@ namespace NMib::NFile
 	void CVirtualFS::CFileInternal::f_Write(void const *_pSource, CFilePos _Position, umint _nBytes)
 	{
 		CFilePos CurrentPosition = _Position;
-		uint8 *pSrc = (uint8 *)_pSource;
+		uint8 const *pSrc = (uint8 const *)_pSource;
 
 		uint64 ClusterSize = m_pVirtualFS->mp_RootData.m_ClusterSize;
 
