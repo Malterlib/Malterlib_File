@@ -1863,7 +1863,11 @@ namespace NMib::NFile
 
 	namespace
 	{
-		auto fg_DefaultFindFilter(CFile::CFindFilesOptions const *_pOptions, NFunction::TCFunctionNoAlloc<void (NStr::CStr const &_Path, EFileAttrib _Attribs)> const *_pOnAdd)
+		auto fg_DefaultFindFilter
+			(
+				DMibKeepsArgument CFile::CFindFilesOptions const *_pOptions
+				, DMibKeepsArgument NFunction::TCFunctionNoAlloc<void (NStr::CStr const &_Path, EFileAttrib _Attribs)> const *_pOnAdd
+			)
 			-> NFunction::TCFunctionNoAlloc<bool (NStr::CStr const &_FileName, EFileAttrib _Attribs, bool _bPreRecurse)>
 		{
 			NStr::CStr Pattern = CFile::fs_GetFile(_pOptions->m_Path);
