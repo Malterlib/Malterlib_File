@@ -3,6 +3,8 @@
 
 #include <Mib/Test/Exception>
 #include <Mib/File/VirtualFS>
+#include <Mib/Thread/Thread>
+#include <Mib/Core/OnScopeExitCatch>
 
 using namespace NMib::NContainer;
 using namespace NMib::NStr;
@@ -25,6 +27,19 @@ using namespace NMib;
 
 namespace
 {
+	// Cleanup removes the entire directory, so reject a name already in use.
+	CStr fg_CreateOwnTestDirectory(ch8 const *_pName)
+	{
+		CStr Directory = CFile::fs_GetProgramDirectory() / CStr("{}-{nfh}"_f << _pName << NMisc::fg_GetRandomUnsigned());
+		if (CFile::fs_FileExists(Directory))
+			DMibError("Cannot reuse existing test directory '{}'"_f << Directory);
+
+		CFile::fs_CreateDirectory(Directory);
+		fg_TestAddCleanupPath(Directory);
+
+		return Directory;
+	}
+
 	struct CFile_Tests : public NMib::NTest::CTest
 	{
 		struct CProgress : public CFileProgress
@@ -1955,6 +1970,114 @@ namespace
 			}
 		};
 
+		DMibTestSuite("Permissions_ReadOnlyFile")
+		{
+			CStr TestDir = fg_CreateOwnTestDirectory("FileTestReadOnlyRights");
+			CStr TestFile = TestDir / "File";
+			CStr TestSubDir = TestDir / "Directory";
+
+#ifdef DPlatformFamily_Windows
+			EFileAttrib ReadOnlyAttributes = EFileAttrib_ReadOnly;
+			EFileAttrib WritableAttributes = EFileAttrib_None;
+
+			bool bRefusalApplies = true;
+#else
+			EFileAttrib ReadOnlyAttributes = EFileAttrib_UnixAttributesValid | EFileAttrib_UserRead | EFileAttrib_UserExecute;
+			EFileAttrib WritableAttributes = ReadOnlyAttributes | EFileAttrib_UserWrite;
+
+			// Root can bypass the mode bits used here to deny writes.
+			bool bRefusalApplies = NSys::fg_UserManagement_GetProcessEffectiveUser() != "0";
+#endif
+
+			CFile::fs_CreateDirectory(TestSubDir);
+			CFile::fs_WriteStringToFile(TestFile, CStr("Data"), false);
+
+			// Restore write access before removal. Run cleanup explicitly on success so cleanup errors fail the test.
+			auto fRemoveTestDirectory = [&]
+				{
+					if (CFile::fs_FileExists(TestFile))
+						CFile::fs_SetAttributes(TestFile, WritableAttributes);
+					if (CFile::fs_FileExists(TestSubDir))
+						CFile::fs_SetAttributes(TestSubDir, WritableAttributes);
+					if (CFile::fs_FileExists(TestDir))
+						CFile::fs_DeleteDirectoryRecursive(TestDir, true);
+				}
+			;
+
+			auto RemoveTestDirectoryOnException = g_OnScopeExitCatch / [&]
+				{
+					fRemoveTestDirectory();
+				}
+			;
+
+			CFile::fs_SetAttributes(TestFile, ReadOnlyAttributes);
+			CFile::fs_SetAttributes(TestSubDir, ReadOnlyAttributes);
+
+			if (bRefusalApplies)
+				DMibExpect(CFile::fs_CheckFileRights(TestFile, EFileRight_Write), ==, ECheckFileRights_NoAccess);
+
+			DMibExpect(CFile::fs_CheckFileRights(TestFile, EFileRight_Read), ==, ECheckFileRights_Access);
+
+			DMibExpect(CFile::fs_CheckFileRights(TestFile, EFileRight_None), ==, ECheckFileRights_Access);
+			DMibExpect(CFile::fs_CheckFileRights(TestDir / "Missing", EFileRight_None), ==, ECheckFileRights_DoesNotExist);
+#ifndef DPlatformFamily_Windows
+			if (bRefusalApplies)
+			{
+				DMibTestPath("Unreadable");
+
+				CFile::fs_SetAttributes(TestFile, EFileAttrib_UnixAttributesValid | EFileAttrib_UserWrite);
+
+				ECheckFileRights ReadRights = CFile::fs_CheckFileRights(TestFile, EFileRight_Read);
+				ECheckFileRights NoRights = CFile::fs_CheckFileRights(TestFile, EFileRight_None);
+
+				// CAP_DAC_READ_SEARCH can allow a non-root process to read the file despite its mode.
+				bool bReadRefused = false;
+				try
+				{
+					CFile::fs_ReadStringFromFile(TestFile);
+				}
+				catch (CExceptionFile const &)
+				{
+					bReadRefused = true;
+				}
+
+				CFile::fs_SetAttributes(TestFile, WritableAttributes);
+
+				if (bReadRefused)
+					DMibExpect(ReadRights, ==, ECheckFileRights_NoAccess);
+
+				DMibExpect(NoRights, ==, ECheckFileRights_Access);
+			}
+#endif
+#ifdef DPlatformFamily_Windows
+			// Windows ignores the directory's read-only attribute when creating files.
+			DMibExpect(CFile::fs_CheckFileRights(TestSubDir, EFileRight_Write), ==, ECheckFileRights_Access);
+#endif
+
+			CFile::fs_SetAttributes(TestFile, WritableAttributes);
+			CFile::fs_SetAttributes(TestSubDir, WritableAttributes);
+
+			DMibExpect(CFile::fs_CheckFileRights(TestFile, EFileRight_Write), ==, ECheckFileRights_Access);
+
+#ifdef DPlatformFamily_macOS
+			{
+				DMibTestPath("Immutable");
+
+				// On macOS this sets the user immutable flag, which blocks writes even by root.
+				CFile::fs_SetAttributes(TestFile, WritableAttributes | EFileAttrib_ReadOnly);
+
+				ECheckFileRights Rights = CFile::fs_CheckFileRights(TestFile, EFileRight_Write);
+
+				CFile::fs_SetAttributes(TestFile, WritableAttributes);
+
+				DMibExpect(Rights, ==, ECheckFileRights_NoAccess);
+			}
+#endif
+
+			RemoveTestDirectoryOnException.f_Clear();
+			fRemoveTestDirectory();
+		};
+
 		DMibTestSuite("Writable Attributes")
 		{
 			bool bPermissions = (CFile::fs_GetSupportedAttributes() & EFileAttrib_UserWrite) != EFileAttrib_None;
@@ -3373,6 +3496,242 @@ namespace
 				LockFile.f_Unlock();
 			}
 		};
+
+		DMibTestSuite(CTestCategory("LockFile_Timing") << CTestGroup("Performance"))
+		{
+			CStr TestDir = fg_CreateOwnTestDirectory("FileTestLockTiming");
+
+			CFile::fs_CreateDirectory(TestDir / "Directory");
+
+			DMibTestCategory("FailsPromptly")
+			{
+				CLockFile LockFile(TestDir / "Directory");
+
+				NTime::CStopwatch Stopwatch(true);
+
+				CLockFile::ELockResult Result = LockFile.f_Lock(10.0);
+
+				fp64 Seconds = Stopwatch.f_GetTime();
+
+				LockFile.f_Unlock();
+
+				DMibExpect(umint(Result), ==, umint(CLockFile::ELockResult_NoAccess));
+				DMibExpect(Seconds, <, 5.0);
+			};
+
+			DMibTestCategory("WaitsForTimeout")
+			{
+				CLockFile Held(TestDir / "Held");
+
+				DMibAssert(umint(Held.f_Lock()), ==, umint(CLockFile::ELockResult_Locked));
+
+				CLockFile Waiting(TestDir / "Held");
+
+				NTime::CStopwatch Stopwatch(true);
+
+				CLockFile::ELockResult Result = Waiting.f_Lock(0.3);
+
+				fp64 Seconds = Stopwatch.f_GetTime();
+
+				Waiting.f_Unlock();
+				Held.f_Unlock();
+
+				DMibExpect(umint(Result), ==, umint(CLockFile::ELockResult_TimedOut));
+				DMibExpect(Seconds, >=, 0.25);
+				DMibExpect(Seconds, <, 5.0);
+			};
+
+			CFile::fs_DeleteDirectoryRecursive(TestDir, true);
+		};
+
+		DMibTestSuite("LockFile_OpenFailures")
+		{
+			CStr TestDir = fg_CreateOwnTestDirectory("FileTestLockOpenFailures");
+
+			CFile::fs_CreateDirectory(TestDir / "Directory");
+
+			DMibTestCategory("HeldByAnother")
+			{
+				CLockFile Held(TestDir / "Held");
+
+				DMibAssert(umint(Held.f_Lock()), ==, umint(CLockFile::ELockResult_Locked));
+
+				CLockFile Waiting(TestDir / "Held");
+
+				DMibTestCategory("Timeout")
+				{
+					DMibExpect(umint(Waiting.f_Lock(0.3)), ==, umint(CLockFile::ELockResult_TimedOut));
+				};
+
+				DMibTestCategory("Handover")
+				{
+					// An empty error on success means the waiter missed the conflict. Retry in case the release thread
+					// ran before the first lock attempt.
+					CStr Error;
+
+					for (umint iTry = 0; iTry < 3 && Error.f_IsEmpty(); ++iTry)
+					{
+						DMibTestPath("Try{}"_f << iTry);
+
+						if (iTry)
+						{
+							Waiting.f_Unlock();
+							DMibAssert(umint(Held.f_Lock(0.0)), ==, umint(CLockFile::ELockResult_Locked));
+						}
+
+						NStorage::TCUniquePointer<NThread::CThreadObject> pRelease = NThread::CThreadObject::fs_StartThread
+							(
+								[&](NThread::CThreadObject *_pThread) -> aint
+								{
+									NSys::fg_Thread_Sleep(1.0);
+									Held.f_Unlock();
+
+									return 0;
+								}
+								, "Lock release"
+							)
+						;
+
+						DMibExpect(umint(Waiting.f_Lock(10.0, &Error)), ==, umint(CLockFile::ELockResult_Locked));
+
+						pRelease.f_Clear();
+					}
+				};
+			};
+
+			DMibTestCategory("DirectoryAtPath")
+			{
+				CLockFile LockFile(TestDir / "Directory");
+
+				DMibExpect(umint(LockFile.f_Lock(10.0)), ==, umint(CLockFile::ELockResult_NoAccess));
+			};
+
+			DMibTestCategory("DirectoryAtPathDontCreate")
+			{
+				CLockFile LockFile(TestDir / "Directory", EFileOpen_Write | EFileOpen_DontCreate);
+
+				DMibExpect(umint(LockFile.f_Lock(10.0)), ==, umint(CLockFile::ELockResult_NoAccess));
+			};
+
+			DMibTestCategory("MissingDirectoryLock")
+			{
+				CLockFile LockFile(TestDir / "MissingDirectory", EFileOpen_Write | EFileOpen_Directory);
+
+				DMibExpect(umint(LockFile.f_Lock(10.0)), ==, umint(CLockFile::ELockResult_DoesNotExist));
+			};
+
+			DMibTestCategory("MissingDontCreate")
+			{
+				CLockFile LockFile(TestDir / "Missing", EFileOpen_Write | EFileOpen_DontCreate);
+
+				CStr Error = "Stale";
+
+				DMibExpect(umint(LockFile.f_Lock(10.0, &Error)), ==, umint(CLockFile::ELockResult_DoesNotExist));
+				DMibExpect(Error, ==, CStr("Could not resolve the lock file path or its parent directory"));
+			};
+
+			CFile::fs_DeleteDirectoryRecursive(TestDir, true);
+		};
+
+#ifndef DPlatformFamily_Windows
+		DMibTestSuite("LockFile_WriteOnlyDirectory")
+		{
+			// Root can bypass the restriction on listing this directory.
+			if (NSys::fg_UserManagement_GetProcessEffectiveUser() == "0")
+				return;
+
+			CStr LockDir = fg_CreateOwnTestDirectory("FileTestLockWriteOnlyDir");
+
+			// Recursive removal needs permission to list the directory, even if an assertion fails.
+			auto fRemoveLockDirectory = [&]
+				{
+					if (!CFile::fs_FileExists(LockDir))
+						return;
+
+					CFile::fs_SetAttributes(LockDir, EFileAttrib_UnixAttributesValid | EFileAttrib_UserRead | EFileAttrib_UserWrite | EFileAttrib_UserExecute);
+					CFile::fs_DeleteDirectoryRecursive(LockDir, true);
+				}
+			;
+
+			auto RemoveLockDirectoryOnException = g_OnScopeExitCatch / [&]
+				{
+					fRemoveLockDirectory();
+				}
+			;
+
+			CFile::fs_SetAttributes(LockDir, EFileAttrib_UnixAttributesValid | EFileAttrib_UserWrite | EFileAttrib_UserExecute);
+
+			{
+				CLockFile LockFile(LockDir / "TestLockFile");
+
+				DMibExpect(umint(LockFile.f_Lock()), ==, umint(CLockFile::ELockResult_Locked));
+
+				LockFile.f_Unlock();
+			}
+
+			RemoveLockDirectoryOnException.f_Clear();
+			fRemoveLockDirectory();
+		};
+
+		DMibTestSuite("Permissions_UnresolvablePaths")
+		{
+			CStr TestDir = fg_CreateOwnTestDirectory("FileTestUnresolvableRights");
+
+			CStr Loop = TestDir / "Loop";
+
+			CFile::fs_CreateSymbolicLink("Loop", Loop, EFileAttrib_File, ESymbolicLinkFlag_None);
+
+			{
+				DMibTestPath("DanglingLink");
+
+				CStr DanglingLink = TestDir / "Dangling";
+
+				CFile::fs_CreateSymbolicLink("Target", DanglingLink, EFileAttrib_File, ESymbolicLinkFlag_None);
+
+				CLockFile LockFile(DanglingLink);
+
+				DMibExpect(umint(LockFile.f_Lock(10.0)), ==, umint(CLockFile::ELockResult_NoAccess));
+				DMibExpectFalse(CFile::fs_FileExists(TestDir / "Target"));
+			}
+
+			for (CStr const &LockPath : {Loop / "x" / "Lock", Loop})
+			{
+				DMibTestPath(LockPath == Loop ? "LinkLoopAtPath" : "LinkLoopInDirectory");
+
+				DMibExpectExceptionType(CFile::fs_CheckFileRights(LockPath, EFileRight_Write), CExceptionFile);
+
+				CLockFile LockFile(LockPath);
+
+				DMibExpect(umint(LockFile.f_Lock(10.0)), ==, umint(CLockFile::ELockResult_NoAccess));
+			}
+
+			{
+				DMibTestPath("NameTooLong");
+
+				CStr LongName;
+
+				for (umint iChar = 0; iChar < 5000; ++iChar)
+					LongName += "a";
+
+				DMibExpect(CFile::fs_CheckFileRights(TestDir / LongName, EFileRight_Write), ==, ECheckFileRights_DoesNotExist);
+
+				// The rights check treats an overlong name as missing. Only an attempt to create the file exposes the error.
+				CLockFile LockFile(TestDir / LongName);
+
+				DMibExpect(umint(LockFile.f_Lock(10.0)), ==, umint(CLockFile::ELockResult_NoAccess));
+
+				{
+					DMibTestPath("DontCreate");
+
+					CLockFile DontCreateLockFile(TestDir / LongName, EFileOpen_Write | EFileOpen_DontCreate);
+
+					DMibExpect(umint(DontCreateLockFile.f_Lock(10.0)), ==, umint(CLockFile::ELockResult_DoesNotExist));
+				}
+			}
+
+			CFile::fs_DeleteDirectoryRecursive(TestDir, true);
+		};
+#endif
 
 		DMibTestSuite("Find")
 		{

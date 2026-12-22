@@ -34,6 +34,10 @@ namespace NMib::NEncoding
 
 namespace NMib::NFile
 {
+	DMibImpErrorClassDefine(CExceptionFileLocked, CExceptionFile);
+
+#define DMibErrorFileLocked(d_Description) DMibImpError(NMib::NFile::CExceptionFileLocked, d_Description)
+
 	struct CFileProgress
 	{
 		virtual void f_Progress(CMibFilePos _Position, CMibFilePos _TotalSize) = 0;
@@ -875,10 +879,9 @@ namespace NMib::NFile
 			ELockResult_Locked
 			, ELockResult_TimedOut
 			, ELockResult_NoAccess
-			, ELockResult_DoesNotExist // Only ever returned if your lockflags do not permit creating the lock file...
-									   // ...OR if the file can be created but the path does not exist.
+			, ELockResult_DoesNotExist // The rights check could not find a required path. On POSIX this includes overlong names.
 
-			, ELockResult_Unlocked // Only ever returned by f_GetLockStatus()
+			, ELockResult_Unlocked // f_Lock never returns this value.
 		};
 
 		CLockFile();

@@ -18,6 +18,8 @@
 
 namespace NMib::NFile
 {
+	DMibImpErrorClassImplement(CExceptionFileLocked);
+
 	struct CSubSystem_File : public CSubSystem
 	{
 		struct CThreadLocal
@@ -3666,40 +3668,83 @@ namespace NMib::NFile
 		{
 		case ELockResult_Locked: break;
 		case ELockResult_TimedOut: DMibError("Timed out waiting for lock: {}"_f << LastError);
-		case ELockResult_NoAccess: DMibError("Access denied");
-		case ELockResult_DoesNotExist: DMibError("Lock file does not exist");
+		case ELockResult_NoAccess: DMibError("Could not acquire the file lock. {}"_f << LastError);
+		case ELockResult_DoesNotExist: DMibError("Could not acquire the file lock. {}"_f << LastError);
 		default: DMibError("Unknown error");
 		}
 	}
 
+	// Retry only lock or sharing conflicts. A negative timeout waits indefinitely, zero tries once, and a positive
+	// timeout is checked after each conflict. The last sleep can extend past the timeout.
+	// Return DoesNotExist if the rights check cannot find the parent directory or a file the flags require to exist.
+	// On POSIX this includes ENAMETOOLONG, even when the file exists.
+	// Other failures to check access or open the file return NoAccess. An empty lock path throws.
+	// Each failed attempt sets o_pError if supplied. Success leaves it unchanged, even after a retry.
 	CLockFile::ELockResult CLockFile::f_Lock(fp64 _TimeoutSeconds, NStr::CStr *o_pError)
 	{
 		if (mp_FilePath.f_IsEmpty())
 			DMibErrorFile("No lock file specified!");
 
-		EFileRight RightsToCheck = EFileRight_None;
+		bool bMayCreate = (mp_LockFlags & EFileOpen_Write) && !(mp_LockFlags & (EFileOpen_DontCreate | EFileOpen_Directory));
 
-		if (mp_LockFlags & EFileOpen_Read)
-			RightsToCheck |= EFileRight_Read;
-		else if (mp_LockFlags & EFileOpen_Write)
-			RightsToCheck |= EFileRight_Write;
+		// The local cache queries the file size after the lock is acquired. Avoid that extra point of failure but keep
+		// the cache's implicit read access. A write-only open can block on a FIFO and cannot take a shared NFSv4 lock.
+		EFileOpen OpenFlags = mp_LockFlags | EFileOpen_NoLocalCache;
+		if ((mp_LockFlags & EFileOpen_Write) && !(mp_LockFlags & (EFileOpen_Directory | EFileOpen_NoLocalCache)))
+			OpenFlags |= EFileOpen_Read;
 
-		ECheckFileRights RightResult = CFile::fs_CheckFileRights(mp_FilePath, RightsToCheck);
-		if (RightResult == ECheckFileRights_NoAccess)
-			return ELockResult_NoAccess;
-		else if (RightResult == ECheckFileRights_DoesNotExist)
-		{
-			if ((mp_LockFlags & EFileOpen_Write) && !(mp_LockFlags & EFileOpen_DontCreate))
+		auto fRightsResult = [&](ELockResult _Result) -> ELockResult
 			{
-				// So we are going to attempt to create the file.
-				RightResult = CFile::fs_CheckFileRights(CFile::fs_GetPath(mp_FilePath), EFileRight_Read | EFileRight_Write);
-				if (RightResult == ECheckFileRights_NoAccess)
-					return ELockResult_NoAccess;
-				else if (RightResult == ECheckFileRights_DoesNotExist)
-					return ELockResult_DoesNotExist;
+				if (o_pError)
+					*o_pError = _Result == ELockResult_NoAccess ? "Cannot access the lock file or its parent directory" : "Could not resolve the lock file path or its parent directory";
+
+				return _Result;
 			}
-			else
-				return ELockResult_DoesNotExist;
+		;
+
+		try
+		{
+			EFileRight RightsToCheck = EFileRight_None;
+
+			if (OpenFlags & EFileOpen_Read)
+				RightsToCheck |= EFileRight_Read;
+
+			if (OpenFlags & EFileOpen_Write)
+				RightsToCheck |= EFileRight_Write;
+
+			ECheckFileRights RightResult = CFile::fs_CheckFileRights(mp_FilePath, RightsToCheck);
+			if (RightResult == ECheckFileRights_NoAccess)
+				return fRightsResult(ELockResult_NoAccess);
+			else if (RightResult == ECheckFileRights_DoesNotExist)
+			{
+				if (!bMayCreate)
+					return fRightsResult(ELockResult_DoesNotExist);
+
+#ifdef DPlatformFamily_Windows
+				// Windows normally grants the privilege to bypass directory traversal checks.
+				EFileRight DirectoryRights = EFileRight_Write;
+#else
+				// A process can create files with write and search permission even if it cannot list the directory.
+				EFileRight DirectoryRights = EFileRight_Write | EFileRight_Execute;
+#endif
+				NStr::CStr Directory = CFile::fs_GetPath(mp_FilePath);
+
+				if (Directory.f_IsEmpty())
+					Directory = ".";
+
+				RightResult = CFile::fs_CheckFileRights(Directory, DirectoryRights);
+				if (RightResult == ECheckFileRights_NoAccess)
+					return fRightsResult(ELockResult_NoAccess);
+				else if (RightResult == ECheckFileRights_DoesNotExist)
+					return fRightsResult(ELockResult_DoesNotExist);
+			}
+		}
+		catch (NException::CException const &_Exception)
+		{
+			if (o_pError)
+				*o_pError = _Exception.f_GetErrorStr();
+
+			return ELockResult_NoAccess;
 		}
 
 		NTime::CStopwatch Timer(true);
@@ -3708,13 +3753,38 @@ namespace NMib::NFile
 		{
 			try
 			{
-				mp_LockFile.f_Open(mp_FilePath, mp_LockFlags);
+				mp_LockFile.f_Open(mp_FilePath, OpenFlags);
 				break;
+			}
+			catch (CExceptionFileLocked const &_Exception)
+			{
+				if (o_pError)
+					*o_pError = _Exception.f_GetErrorStr();
 			}
 			catch (NException::CException const &_Exception)
 			{
 				if (o_pError)
 					*o_pError = _Exception.f_GetErrorStr();
+
+				// The file may have disappeared while we waited. Both checks follow native symbolic links.
+				// On Windows they check the file that stores a Malterlib emulated link's target path.
+				if (!bMayCreate)
+				{
+					bool bExists = true;
+
+					try
+					{
+						bExists = CFile::fs_CheckFileRights(mp_FilePath, EFileRight_None) != ECheckFileRights_DoesNotExist;
+					}
+					catch (NException::CException const &)
+					{
+					}
+
+					if (!bExists)
+						return ELockResult_DoesNotExist;
+				}
+
+				return ELockResult_NoAccess;
 			}
 
 			if (_TimeoutSeconds < 0.0)
