@@ -734,13 +734,13 @@ namespace NMib::NFile
 #endif
 
 	private:
-		uint8 *fp_GetCacheBuffer();
+		DMibReturnsPart() uint8 *fp_GetCacheBuffer();
 		umint fp_GetCacheBufferLen();
 
 		inline_small void fp_CheckOpen() const;
 
 		void fp_FlushCache();
-		void *fp_GetCache(CMibFilePos _CurrentPos, umint &_nBytesAvailable);
+		DMibReturnsPart() void *fp_GetCache(CMibFilePos _CurrentPos, umint &_nBytesAvailable);
 		CMibFilePos fp_GetLength() const;
 
 		static bool fsp_OpenFile(NFile::CFile &_File, NStr::CStr const &_FileName, EFileOpen _Open, NTime::CTime const &_FileTime);
