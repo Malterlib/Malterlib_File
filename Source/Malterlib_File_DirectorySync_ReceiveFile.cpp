@@ -137,22 +137,22 @@ namespace NMib::NFile
 
 					constexpr EFileAttrib c_Private = EFileAttrib_UnixAttributesValid | EFileAttrib_UserRead | EFileAttrib_UserWrite;
 					EFileAttrib Attributes = c_Private;
+					EFileOpen DestinationFlags = EFileOpen_Read | EFileOpen_Write | EFileOpen_DontTruncate | EFileOpen_ShareAll | EFileOpen_NoLocalCache;
 #ifdef DPlatformFamily_Windows
 					// Without a mode or owner, let new files inherit the directory ACL.
 					if (!(ManifestFile.m_Attributes & (EFileAttrib_AllUnixPermissions | EFileAttrib_UnixAttributesValid)) && !ManifestFile.m_Owner)
 						Attributes = EFileAttrib_None;
+					// Even opening an existing destination with a mode can replace its ACL.
+					if (!(Config.m_SyncFlags & ESyncFlag_Attributes) && CFile::fs_FileExists(Destination))
+					{
+						Attributes = EFileAttrib_None;
+						DestinationFlags |= EFileOpen_DontCreate; // A new file may need a private mode at creation.
+					}
 #endif
 
 					if (Source != Destination)
 					{
-						RSyncState.m_pSourceDestinationStream = Config.m_FileOptions.f_OpenFile
-							(
-								Destination
-								, EDirectorySyncStreamType_Destination
-								, EFileOpen_Read | EFileOpen_Write | EFileOpen_DontTruncate | EFileOpen_ShareAll | EFileOpen_NoLocalCache
-								, Attributes
-							)
-						;
+						RSyncState.m_pSourceDestinationStream = Config.m_FileOptions.f_OpenFile(Destination, EDirectorySyncStreamType_Destination, DestinationFlags, Attributes);
 
 						if (Source && CFile::fs_FileExists(Source))
 						{
@@ -193,14 +193,7 @@ namespace NMib::NFile
 					}
 					else
 					{
-						RSyncState.m_pSourceDestinationStream = Config.m_FileOptions.f_OpenFile
-							(
-								Destination
-								, EDirectorySyncStreamType_SourceDestination
-								, EFileOpen_Read | EFileOpen_Write | EFileOpen_DontTruncate | EFileOpen_ShareAll | EFileOpen_NoLocalCache
-								, Attributes
-							)
-						;
+						RSyncState.m_pSourceDestinationStream = Config.m_FileOptions.f_OpenFile(Destination, EDirectorySyncStreamType_SourceDestination, DestinationFlags, Attributes);
 
 						CStr TempFileName = CFile::fs_AppendPath(Config.m_TempDirectory, fg_Format("{}.rsynctemp", fg_FastRandomID()));
 						RSyncState.m_TempFiles.f_Insert(TempFileName);
@@ -268,9 +261,13 @@ namespace NMib::NFile
 										Attributes |= EFileAttrib_UnixAttributesValid;
 
 #ifndef DPlatformFamily_Windows
-									// Preserve the directory's search bits instead of deriving all three from the executable flag.
-									if ((Attributes & (EFileAttrib_Directory | EFileAttrib_Link | EFileAttrib_UnixAttributesValid)) == EFileAttrib_Directory)
-										Attributes |= EFileAttrib_UnixAttributesValid | (CFile::fs_GetAttributes(Destination) & EFileAttrib_AllUnixPermissions);
+									// Without an explicit mode, the executable flag can change directory search bits or link execute bits.
+									if ((Attributes & (EFileAttrib_Directory | EFileAttrib_Link)) && !(Attributes & EFileAttrib_UnixAttributesValid))
+									{
+										bool bIsLink = (Attributes & EFileAttrib_Link) != 0;
+										EFileAttrib Current = bIsLink ? CFile::fs_GetAttributesOnLink(Destination) : CFile::fs_GetAttributes(Destination);
+										Attributes |= EFileAttrib_UnixAttributesValid | (Current & EFileAttrib_AllUnixPermissions);
+									}
 #endif
 									if (Attributes & EFileAttrib_Link)
 										CFile::fs_SetAttributesOnLink(Destination, Attributes);
@@ -278,7 +275,8 @@ namespace NMib::NFile
 										CFile::fs_SetAttributes(Destination, Attributes);
 								}
 
-								if (Config.m_SyncFlags & ESyncFlag_Group)
+								// Either account name may be unreadable on the sender.
+								if ((Config.m_SyncFlags & ESyncFlag_Group) && ManifestFile.m_Group)
 								{
 									if (ManifestFile.m_Attributes & EFileAttrib_Link)
 										CFile::fs_SetGroupOnLink(Destination, ManifestFile.m_Group);
@@ -286,7 +284,7 @@ namespace NMib::NFile
 										CFile::fs_SetGroup(Destination, ManifestFile.m_Group);
 								}
 
-								if (Config.m_SyncFlags & ESyncFlag_Owner)
+								if ((Config.m_SyncFlags & ESyncFlag_Owner) && ManifestFile.m_Owner)
 								{
 									if (ManifestFile.m_Attributes & EFileAttrib_Link)
 										CFile::fs_SetOwnerOnLink(Destination, ManifestFile.m_Owner);

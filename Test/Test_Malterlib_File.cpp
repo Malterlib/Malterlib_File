@@ -2036,6 +2036,99 @@ namespace
 		};
 
 #ifndef DPlatformFamily_Windows
+		DMibTestSuite("Deleting a directory with a link to a read-only file")
+		{
+			CStr Root = CFile::fs_GetProgramDirectory() / "FileTestReadOnlyLink";
+			CStr File = Root / "File";
+			CStr Directory = Root / "Directory";
+			if (CFile::fs_FileExists(Root))
+				CFile::fs_DeleteDirectoryRecursive(Root, true);
+			CFile::fs_CreateDirectory(Directory);
+			CFile::fs_WriteStringToFile(File, "Test");
+			CFile::fs_CreateSymbolicLink(File, Directory / "Link", EFileAttrib_File, ESymbolicLinkFlag_None);
+#	ifdef DPlatformFamily_macOS
+			CFile::fs_SetAttributes(File, CFile::fs_GetAttributes(File) | EFileAttrib_UnixAttributesValid | EFileAttrib_ReadOnly);
+#	else
+			chmod(File, 0444);
+#	endif
+			EFileAttrib Attributes = CFile::fs_GetAttributes(File);
+
+			CFile::fs_DeleteDirectoryRecursive(Directory, true);
+			DMibExpectFalse(CFile::fs_FileExists(Directory));
+			DMibExpectTrue(CFile::fs_FileExists(File));
+			DMibExpect(CFile::fs_GetAttributes(File), ==, Attributes);
+
+			CFile::fs_DeleteDirectoryRecursive(Root, true);
+		};
+
+		DMibTestSuite("Recursive permissions in a directory that can't be searched")
+		{
+			CStr Directory = CFile::fs_GetProgramDirectory() / "FileTestUnsearchable";
+			CStr File = Directory / "File";
+			CFile::fs_CreateDirectory(Directory);
+			CFile::fs_WriteStringToFile(File, "Test");
+			chmod(File, 0644);
+			chmod(Directory, 0400);
+			CFile::fs_SetUnixAttributesRecursive(Directory, EFileAttrib_None, EFileAttrib_UserRead | EFileAttrib_UserWrite | EFileAttrib_UserExecute);
+			struct stat Stats
+			{
+			};
+			DMibExpect(stat(File, &Stats), ==, 0);
+			DMibExpect(Stats.st_mode & 0777, ==, 0);
+
+#	ifdef DPlatformFamily_macOS
+			{
+				DMibTestPath("Keeps the other attributes when they are the same");
+				chmod(File, 0600);
+				chflags(File, UF_HIDDEN);
+				chmod(Directory, 0400);
+				CFile::fs_SetUnixAttributesRecursive(Directory, EFileAttrib_UserRead | EFileAttrib_UserWrite, EFileAttrib_UserRead | EFileAttrib_UserWrite | EFileAttrib_UserExecute);
+				DMibExpectTrue((CFile::fs_GetAttributes(File) & EFileAttrib_Hidden) != 0);
+			}
+#	endif
+			CFile::fs_DeleteDirectoryRecursive(Directory, true);
+		};
+
+#	ifdef DPlatformFamily_macOS
+		DMibTestSuite("Recursive ownership with another spelling of the owner")
+		{
+			CStr File = CFile::fs_GetProgramDirectory() / "FileTestOwnerSpelling";
+			CFile::fs_WriteStringToFile(File, "Test");
+			CStr Owner = CFile::fs_GetOwner(File);
+			CStr Spelling = Owner.f_UpperCase();
+			if (Spelling != Owner)
+			{
+				DMibExpect(chmod(File, 04755), ==, 0);
+				DMibExpectTrue(CFile::fs_SetOwnerRecursive(File, Spelling));
+				DMibExpect(CFile::fs_GetOwner(File), ==, Owner);
+				// An unprivileged chown can clear setuid even when the owner stays the same.
+				if (geteuid() != 0)
+				{
+					struct stat Stat
+					{
+					};
+					DMibExpect(stat(File, &Stat), ==, 0);
+					DMibExpect(uint32(Stat.st_mode & 07777), ==, 0755u);
+				}
+			}
+			CFile::fs_DeleteFile(File);
+		};
+
+		DMibTestSuite("Delete a locked link to a file that isn't locked")
+		{
+			CStr Directory = CFile::fs_GetProgramDirectory() / "FileTestLockedLink";
+			CStr File = Directory / "File";
+			CStr Link = Directory / "Link";
+			CFile::fs_CreateDirectory(Directory);
+			CFile::fs_WriteStringToFile(File, "Test");
+			CFile::fs_CreateSymbolicLink(File, Link, EFileAttrib_File, ESymbolicLinkFlag_None);
+			DMibExpect(lchflags(Link, UF_IMMUTABLE), ==, 0);
+
+			CFile::fs_DeleteDirectoryRecursive(Directory, true);
+			DMibExpectFalse(CFile::fs_FileExists(Directory));
+		};
+#	endif
+
 		// Hard links share permissions, and CFile's ordinary attribute operations follow symbolic links.
 		DMibTestSuite("Diff Copy Delete Keeps Attributes")
 		{

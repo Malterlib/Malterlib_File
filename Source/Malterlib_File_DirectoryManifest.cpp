@@ -164,19 +164,41 @@ namespace NMib::NFile
 		o_ManifestFile.m_OriginalPath = _OriginalPath;
 		o_ManifestFile.m_Flags = fs_GetSyncFlags(_Config, _FileName);
 
+		// Windows can allow listing without READ_CONTROL. Omitting the entry could cause deletion on the receiver.
+		bool bUnreadable = false;
+		auto fGetAccount = [&](CStr (*_fGet)(CStr const &_Path)) -> CStr
+			{
+				try
+				{
+					return _fGet(OriginalFileName);
+				}
+				catch (CExceptionFile const &)
+				{
+#ifdef DPlatformFamily_Windows
+					if (!CFile::fs_FileExists(OriginalFileName, EFileAttrib_File | EFileAttrib_Directory | EFileAttrib_Link))
+#endif
+						throw;
+				}
+
+				bUnreadable = true;
+
+				return {};
+			}
+		;
+
 		if (o_ManifestFile.m_Attributes & EFileAttrib_Link)
 		{
 			o_ManifestFile.m_SymlinkData = CFile::fs_ResolveSymbolicLink(OriginalFileName);
-			o_ManifestFile.m_Owner = CFile::fs_GetOwnerOnLink(OriginalFileName);
-			o_ManifestFile.m_Group = CFile::fs_GetGroupOnLink(OriginalFileName);
+			o_ManifestFile.m_Owner = fGetAccount(&CFile::fs_GetOwnerOnLink);
+			o_ManifestFile.m_Group = fGetAccount(&CFile::fs_GetGroupOnLink);
 			o_ManifestFile.m_Attributes = CFile::fs_GetAttributesOnLink(OriginalFileName);
 			o_ManifestFile.m_WriteTime = CFile::fs_GetWriteTimeOnLink(OriginalFileName);
 		}
 		else
 		{
 			o_ManifestFile.m_WriteTime = CFile::fs_GetWriteTime(OriginalFileName);
-			o_ManifestFile.m_Owner = CFile::fs_GetOwner(OriginalFileName);
-			o_ManifestFile.m_Group = CFile::fs_GetGroup(OriginalFileName);
+			o_ManifestFile.m_Owner = fGetAccount(&CFile::fs_GetOwner);
+			o_ManifestFile.m_Group = fGetAccount(&CFile::fs_GetGroup);
 
 			if (!(o_ManifestFile.m_Attributes & EFileAttrib_Directory))
 			{
@@ -228,6 +250,10 @@ namespace NMib::NFile
 					}
 				}
 			}
+
+			// An inherited ACL could allow broader access than the unreadable source DACL.
+			if (bUnreadable && (o_ManifestFile.m_Attributes & EFileAttrib_Directory) && !(o_ManifestFile.m_Attributes & EFileAttrib_AllUnixPermissions))
+				o_ManifestFile.m_Attributes |= EFileAttrib_UnixAttributesValid | EFileAttrib_UserRead | EFileAttrib_UserWrite | EFileAttrib_UserExecute;
 		}
 	}
 

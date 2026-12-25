@@ -787,11 +787,13 @@ namespace NMib::NFile
 
 	void CFile::f_SetOwner(NStr::CStr const &_Owner)
 	{
+		fp_CheckOpen();
 		NSys::NFile::fg_SetOwner(mp_pFile, _Owner);
 	}
 
 	void CFile::f_SetGroup(NStr::CStr const &_Group)
 	{
+		fp_CheckOpen();
 		NSys::NFile::fg_SetGroup(mp_pFile, _Group);
 	}
 
@@ -935,8 +937,30 @@ namespace NMib::NFile
 			{
 				try
 				{
-					if (_bRemoveWriteProtection && (iFile->m_Attribs & EFileAttrib_ReadOnly))
-						CFile::fs_MakeFileWritable(iFile->m_Path);
+					if (_bRemoveWriteProtection && (iFile->m_Attribs & (EFileAttrib_ReadOnly | EFileAttrib_Link)))
+					{
+						if (iFile->m_Attribs & EFileAttrib_Link)
+						{
+							// A Unix listing can show the target's flags even when only the link is locked.
+							try
+							{
+								EFileAttrib Attributes = CFile::fs_GetAttributesOnLink(iFile->m_Path);
+#ifdef DPlatformFamily_Windows
+								EFileAttrib ValidAttributes = EFileAttrib_None; // Preserve the DACL if deletion fails.
+#else
+								EFileAttrib ValidAttributes = CFile::fs_GetValidAttributes();
+#endif
+								if (Attributes & EFileAttrib_ReadOnly)
+									CFile::fs_SetAttributesOnLink(iFile->m_Path, (Attributes & ~EFileAttrib_ReadOnly) | ValidAttributes);
+							}
+							catch (CExceptionFile const &)
+							{
+								// Deletion may still succeed without changing the attributes.
+							}
+						}
+						else
+							CFile::fs_MakeFileWritable(iFile->m_Path);
+					}
 					CFile::fs_DeleteFile(iFile->m_Path);
 				}
 				catch (CExceptionFile const &_Exception)
@@ -2075,6 +2099,18 @@ namespace NMib::NFile
 		NSys::NFile::fg_SetGroupOnLink(_Path, _Group);
 	}
 
+#ifdef DPlatformFamily_Windows
+	// Setting all attributes could clear flags missing from the listing.
+	static void fg_SetPermissions(NStr::CStr const &_Path, EFileAttrib _Attributes, bool _bOnLink, EFileAttrib _Listed)
+	{
+		NStr::CWStr Path = NFile::NPlatform::fg_ConvertToWindowsPathLocal(_Path);
+
+		// An emulated link's stream may become unreadable after the parent DACL changes.
+		if (DWORD Error = NMib::NPlatform::fg_UnixPermissions_SetMode(Path, _Attributes, _bOnLink, _Listed))
+			DMibErrorFile(NStr::CStr::CFormat("Could not set permissions on '{}' (error {})") << _Path << NMib::NPlatform::fg_Win32_GetLastErrorStr(Error));
+	}
+#endif
+
 	bool CFile::fs_SetUnixAttributesRecursive(NStr::CStr const &_Path, EFileAttrib _FileAttributes, EFileAttrib _DirectoryAttributes, bool _bFollowLinks)
 	{
 		auto SourceAttribs = CFile::fs_GetAttributes(_Path);
@@ -2083,30 +2119,44 @@ namespace NMib::NFile
 
 		bool bRet = false;
 
-		auto fSetAttributes = [&](NStr::CStr const &_Path, EFileAttrib _Attributes)
+		// Inheritance can change a child's mode between listing and updating it.
+		auto fSetAttributes = [&](NStr::CStr const &_Path, EFileAttrib _Attributes, EFileAttrib _Previous)
 			{
-				bool bChanged = (fs_GetAttributes(_Path) & EFileAttrib_AllUnixPermissions) != (_Attributes & EFileAttrib_AllUnixPermissions);
-				bRet = bRet || bChanged;
-				if (bChanged)
-					fs_SetAttributes(_Path, EFileAttrib_UnixAttributesValid | _Attributes);
+				EFileAttrib Wanted = _Attributes & EFileAttrib_AllUnixPermissions;
+				bool bChanged = (fs_GetAttributes(_Path) & EFileAttrib_AllUnixPermissions) != Wanted;
 #ifdef DPlatformFamily_Windows
-				else if (NMib::NPlatform::g_bUnixPermissions)
+				bChanged = bChanged || (_Previous & EFileAttrib_AllUnixPermissions) != Wanted;
+#endif
+				bRet = bRet || bChanged;
+#ifdef DPlatformFamily_Windows
+				if (NMib::NPlatform::g_bUnixPermissions)
 				{
-					// What a file with the same permissions gives also depends on its directory
-					if (DWORD Error = NMib::NPlatform::fg_UnixPermissions_Set(NFile::NPlatform::fg_ConvertToWindowsPathLocal(_Path), _Attributes))
-						DMibErrorFile(NStr::CStr::CFormat("Failed to set the permissions of '{}' again: {}") << _Path << NMib::NPlatform::fg_Win32_GetLastErrorStr(Error));
+					// The same mode can grant different access under the new parent DACL.
+					fg_SetPermissions(_Path, _Attributes, false, _Previous);
+					return;
 				}
 #endif
+				if (bChanged)
+					fs_SetAttributes(_Path, EFileAttrib_UnixAttributesValid | _Attributes);
 			}
 		;
 
-		auto fSetAttributesOnLink = [&](NStr::CStr const &_Path, EFileAttrib _Attributes)
+		auto fSetAttributesOnLink = [&](NStr::CStr const &_Path, EFileAttrib _Attributes, EFileAttrib _Previous)
 			{
-				if ((fs_GetAttributesOnLink(_Path) & EFileAttrib_AllUnixPermissions) != (_Attributes & EFileAttrib_AllUnixPermissions))
+				EFileAttrib Current = fs_GetAttributesOnLink(_Path);
+				bool bChanged = (Current & EFileAttrib_AllUnixPermissions) != (_Attributes & EFileAttrib_AllUnixPermissions);
+				bRet = bRet || bChanged;
+#ifdef DPlatformFamily_Windows
+				if (NMib::NPlatform::g_bUnixPermissions)
 				{
-					bRet = true;
-					fs_SetAttributesOnLink(_Path, EFileAttrib_UnixAttributesValid | _Attributes);
+					// A matching mode can hide a grant that still lets someone else replace the link.
+					bRet = bRet || (_Previous & EFileAttrib_AllUnixPermissions) != (_Attributes & EFileAttrib_AllUnixPermissions);
+					fg_SetPermissions(_Path, _Attributes, true, _Previous);
+					return;
 				}
+#endif
+				if (bChanged)
+					fs_SetAttributesOnLink(_Path, EFileAttrib_UnixAttributesValid | _Attributes);
 			}
 		;
 
@@ -2114,12 +2164,12 @@ namespace NMib::NFile
 			{
 				if (_CurrentAttribs & EFileAttrib_Link)
 				{
-					fSetAttributesOnLink(_Path, _FileAttributes);
-					if (_bFollowLinks)
-						fSetAttributes(_Path, _DirectoryAttributes);
+					fSetAttributesOnLink(_Path, _FileAttributes, _CurrentAttribs);
+					if (_bFollowLinks && !(_CurrentAttribs & EFileAttrib_EmulatedLink))
+						fSetAttributes(_Path, _DirectoryAttributes, fs_GetAttributes(_Path));
 				}
 				else
-					fSetAttributes(_Path, _DirectoryAttributes);
+					fSetAttributes(_Path, _DirectoryAttributes, _CurrentAttribs);
 			}
 		;
 
@@ -2127,14 +2177,19 @@ namespace NMib::NFile
 			{
 				if (_CurrentAttribs & EFileAttrib_Link)
 				{
-					fSetAttributesOnLink(_Path, _FileAttributes);
-					if (_bFollowLinks)
-						fSetAttributes(_Path, _FileAttributes);
+					fSetAttributesOnLink(_Path, _FileAttributes, _CurrentAttribs);
+					if (_bFollowLinks && !(_CurrentAttribs & EFileAttrib_EmulatedLink))
+						fSetAttributes(_Path, _FileAttributes, fs_GetAttributes(_Path));
 				}
 				else
-					fSetAttributes(_Path, _FileAttributes);
+					fSetAttributes(_Path, _FileAttributes, _CurrentAttribs);
 			}
 		;
+
+		// fs_GetAttributes can report the target's mode when the root is a link.
+		EFileAttrib RootAttribs = SourceAttribs;
+		if (bIsLink)
+			RootAttribs = (SourceAttribs & ~EFileAttrib_AllUnixPermissions) | (fs_GetAttributesOnLink(_Path) & EFileAttrib_AllUnixPermissions);
 
 		if (bIsDirectory && (!bIsLink || _bFollowLinks))
 		{
@@ -2148,7 +2203,7 @@ namespace NMib::NFile
 				}
 			;
 
-			fSetOnDirectory(_Path, SourceAttribs);
+			fSetOnDirectory(_Path, RootAttribs);
 
 #ifdef DPlatformFamily_Windows
 			// Build child ACLs against the new parent permissions.
@@ -2164,7 +2219,7 @@ namespace NMib::NFile
 #endif
 		}
 		else
-			fSetOnFile(_Path, SourceAttribs);
+			fSetOnFile(_Path, RootAttribs);
 
 		return bRet;
 	}
@@ -2230,45 +2285,63 @@ namespace NMib::NFile
 			}
 		;
 
-		auto fSetOwnerAndGroup = [&](NStr::CStr const &_Path)
+		// The Windows setters skip matching SIDs. On Unix, chown can clear setuid or setgid even if the account stays the same.
+		auto fIsChange = [](NStr::CStr const &_Previous, auto const &_fGetCurrent, NStr::CStr const &_Path) -> bool
 			{
+#ifdef DPlatformFamily_Windows
+				return !_Previous || _fGetCurrent(_Path) != _Previous;
+#else
+				return true;
+#endif
+			}
+		;
+		auto fSetOwnerAndGroup = [&](NStr::CStr const &_Path) -> bool
+			{
+				bool bChanged = false;
 				if (!_Owner.f_IsEmpty())
 				{
-					if (fGetOwner(_Path) != _Owner)
+					if (NStr::CStr Previous = fGetOwner(_Path); Previous != _Owner)
 					{
-						bRet = true;
 						fs_SetOwner(_Path, _Owner);
+						bChanged = bChanged || fIsChange(Previous, fGetOwner, _Path);
 					}
 				}
 				if (!_Group.f_IsEmpty())
 				{
-					if (fGetGroup(_Path) != _Group)
+					if (NStr::CStr Previous = fGetGroup(_Path); Previous != _Group)
 					{
-						bRet = true;
 						fs_SetGroup(_Path, _Group);
+						bChanged = bChanged || fIsChange(Previous, fGetGroup, _Path);
 					}
 				}
+				bRet = bRet || bChanged;
+
+				return bChanged;
 			}
 		;
 
-		auto fSetOwnerAndGroupOnLink = [&](NStr::CStr const &_Path)
+		auto fSetOwnerAndGroupOnLink = [&](NStr::CStr const &_Path) -> bool
 			{
+				bool bChanged = false;
 				if (!_Owner.f_IsEmpty())
 				{
-					if (fGetOwnerOnLink(_Path) != _Owner)
+					if (NStr::CStr Previous = fGetOwnerOnLink(_Path); Previous != _Owner)
 					{
-						bRet = true;
 						fs_SetOwnerOnLink(_Path, _Owner);
+						bChanged = bChanged || fIsChange(Previous, fGetOwnerOnLink, _Path);
 					}
 				}
 				if (!_Group.f_IsEmpty())
 				{
-					if (fGetGroupOnLink(_Path) != _Group)
+					if (NStr::CStr Previous = fGetGroupOnLink(_Path); Previous != _Group)
 					{
-						bRet = true;
 						fs_SetGroupOnLink(_Path, _Group);
+						bChanged = bChanged || fIsChange(Previous, fGetGroupOnLink, _Path);
 					}
 				}
+				bRet = bRet || bChanged;
+
+				return bChanged;
 			}
 		;
 
@@ -2277,36 +2350,85 @@ namespace NMib::NFile
 			NContainer::TCVector<CFile::CFoundFile> SourceFiles = CFile::fs_FindFilesEx(_Path + "/*", EFileAttrib_File, true, false);
 			NContainer::TCVector<CFile::CFoundFile> SourceDirectories = CFile::fs_FindFilesEx(_Path + "/*", EFileAttrib_Directory, true, false);
 
-			NContainer::TCMap<NStr::CStr, CFile::CFoundFile> SourceFilesSet;
-			for (auto iFile = SourceFiles.f_GetIterator(); iFile; ++iFile)
+#ifdef DPlatformFamily_Windows
+			// An unreadable DACL can look like mode 0000. Check the owner before changing inherited access.
+			NContainer::TCSet<NStr::CStr> Unreadable;
+			for (auto *pFiles : {&SourceFiles, &SourceDirectories})
 			{
-				NStr::CStr Key = iFile->m_Path.f_Extract(_Path.f_GetLen() + 1);
-				SourceFilesSet[Key] = *iFile;
+				for (auto &File : *pFiles)
+				{
+					bool bIsLink = (File.m_Attribs & EFileAttrib_Link) != 0;
+					if (!(File.m_Attribs & EFileAttrib_AllUnixPermissions) && !(bIsLink ? fGetOwnerOnLink(File.m_Path) : fGetOwner(File.m_Path)))
+						Unreadable[File.m_Path];
+				}
 			}
-			NContainer::TCMap<NStr::CStr, CFile::CFoundFile> SourceDirectoriesSet;
-			for (auto iFile = SourceDirectories.f_GetIterator(); iFile; ++iFile)
+#endif
+			NContainer::TCSet<NStr::CStr> ChangedDirectories;
+			auto fSetOnFound = [&](CFoundFile const &_File)
+				{
+#ifdef DPlatformFamily_Windows
+					EFileAttrib Permissions = _File.m_Attribs & EFileAttrib_AllUnixPermissions;
+					bool bParentChanged = ChangedDirectories.f_FindEqual(fs_GetPath(_File.m_Path)) != nullptr;
+					bool bRestorePermissions = bParentChanged && (fs_GetSupportedAttributes() & EFileAttrib_AllUnixPermissions) && !Unreadable.f_FindEqual(_File.m_Path);
+#endif
+					bool bIsLink = (_File.m_Attribs & EFileAttrib_Link) != 0;
+					bool bIsUnfollowedLink = bIsLink && !_bFollowLinks;
+					bool bChanged = bIsUnfollowedLink ? fSetOwnerAndGroupOnLink(_File.m_Path) : fSetOwnerAndGroup(_File.m_Path);
+
+#ifdef DPlatformFamily_Windows
+					bool bChangedAccount = bChanged && (!bIsLink || bIsUnfollowedLink);
+					bChanged = bChanged || bParentChanged; // Inheritance can reach children through a directory with an unreadable DACL.
+
+					// A link's saved mode belongs to the link even when we change its target's owner.
+					if (bRestorePermissions)
+					{
+						try
+						{
+							fg_SetPermissions(_File.m_Path, _File.m_Attribs, bIsLink, _File.m_Attribs);
+						}
+						catch (CExceptionFile const &)
+						{
+							// A caller may be unable to reapply a mode that still matches.
+							if (bChangedAccount || ((bIsLink ? fs_GetAttributesOnLink(_File.m_Path) : fs_GetAttributes(_File.m_Path)) & EFileAttrib_AllUnixPermissions) != Permissions)
+								throw;
+						}
+					}
+#endif
+
+					if (bChanged && !bIsLink && (_File.m_Attribs & EFileAttrib_Directory))
+						ChangedDirectories[_File.m_Path];
+				}
+			;
+
+			if (fSetOwnerAndGroup(_Path))
 			{
-				NStr::CStr Key = iFile->m_Path.f_Extract(_Path.f_GetLen() + 1);
-				SourceDirectoriesSet[Key] = *iFile;
+				// Parent lookups need the normalized path spelling used in the listing.
+				NStr::CStr Root;
+				for (auto *pFiles : {&SourceFiles, &SourceDirectories})
+				{
+					for (auto &File : *pFiles)
+					{
+						NStr::CStr Directory = fs_GetPath(File.m_Path);
+						if (!Root || Directory.f_GetLen() < Root.f_GetLen())
+							Root = Directory;
+					}
+				}
+				ChangedDirectories[Root];
 			}
 
-			fSetOwnerAndGroup(_Path);
-
-			for (auto iFile = SourceDirectoriesSet.f_GetIterator(); iFile; ++iFile)
+			// Changing ownership through a link first could hide the change when we visit the directory and skip restoring child modes.
+			SourceDirectories.f_Sort();
+			for (bool bLinks : {false, true})
 			{
-				if (iFile->m_Attribs & EFileAttrib_Link && !_bFollowLinks)
-					fSetOwnerAndGroupOnLink(iFile->m_Path);
-				else
-					fSetOwnerAndGroup(iFile->m_Path);
+				for (auto &Directory : SourceDirectories)
+				{
+					if (((Directory.m_Attribs & EFileAttrib_Link) != 0) == bLinks)
+						fSetOnFound(Directory);
+				}
 			}
 
-			for (auto iFile = SourceFilesSet.f_GetIterator(); iFile; ++iFile)
-			{
-				if (iFile->m_Attribs & EFileAttrib_Link && !_bFollowLinks)
-					fSetOwnerAndGroupOnLink(iFile->m_Path);
-				else
-					fSetOwnerAndGroup(iFile->m_Path);
-			}
+			for (auto &File : SourceFiles)
+				fSetOnFound(File);
 		}
 		else
 		{
@@ -2314,7 +2436,7 @@ namespace NMib::NFile
 				fSetOwnerAndGroupOnLink(_Path);
 			else
 			{
-				if (CFile::fs_FileExists(_Path, EFileAttrib_File))
+				if (CFile::fs_FileExists(_Path, EFileAttrib_File | EFileAttrib_Directory))
 					fSetOwnerAndGroup(_Path);
 			}
 		}
