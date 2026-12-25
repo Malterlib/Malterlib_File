@@ -4,6 +4,11 @@
 #include <Mib/Core/OnScopeExitCatch>
 #include <Mib/Cryptography/RandomID>
 #include <Mib/Encoding/EJson>
+#ifdef DPlatformFamily_Windows
+#	include <Mib/Core/PlatformSpecific/WindowsError>
+#	include <Mib/Core/PlatformSpecific/WindowsFilePath>
+#	include <Mib/Core/PlatformSpecific/WindowsUnixPermissions>
+#endif
 
 #ifndef DPlatformFamily_Windows
 #	include <limits.h>
@@ -862,6 +867,11 @@ namespace NMib::NFile
 			EFileAttrib Attributes = CFile::fs_GetAttributes(_LocalPath);
 			if (_bWritable)
 			{
+#ifdef DPlatformFamily_Windows
+				// Supplying the mode again could replace a custom ACL.
+				if (Attributes & EFileAttrib_UserWrite)
+					ValidAttributes = EFileAttrib_None;
+#endif
 				if (!fs_IsFileWritable(Attributes))
 					CFile::fs_SetAttributes(_LocalPath, (Attributes & ~EFileAttrib_ReadOnly) | (SupportedAttributes & EFileAttrib_UserWrite) | ValidAttributes);
 			}
@@ -2075,11 +2085,18 @@ namespace NMib::NFile
 
 		auto fSetAttributes = [&](NStr::CStr const &_Path, EFileAttrib _Attributes)
 			{
-				if ((fs_GetAttributes(_Path) & EFileAttrib_AllUnixPermissions) != (_Attributes & EFileAttrib_AllUnixPermissions))
-				{
-					bRet = true;
+				bool bChanged = (fs_GetAttributes(_Path) & EFileAttrib_AllUnixPermissions) != (_Attributes & EFileAttrib_AllUnixPermissions);
+				bRet = bRet || bChanged;
+				if (bChanged)
 					fs_SetAttributes(_Path, EFileAttrib_UnixAttributesValid | _Attributes);
+#ifdef DPlatformFamily_Windows
+				else if (NMib::NPlatform::g_bUnixPermissions)
+				{
+					// What a file with the same permissions gives also depends on its directory
+					if (DWORD Error = NMib::NPlatform::fg_UnixPermissions_Set(NFile::NPlatform::fg_ConvertToWindowsPathLocal(_Path), _Attributes))
+						DMibErrorFile(NStr::CStr::CFormat("Failed to set the permissions of '{}' again: {}") << _Path << NMib::NPlatform::fg_Win32_GetLastErrorStr(Error));
 				}
+#endif
 			}
 		;
 
@@ -2124,13 +2141,27 @@ namespace NMib::NFile
 			NContainer::TCVector<CFile::CFoundFile> SourceFiles = CFile::fs_FindFilesEx(_Path + "/*", EFileAttrib_File, true, _bFollowLinks);
 			NContainer::TCVector<CFile::CFoundFile> SourceDirectories = CFile::fs_FindFilesEx(_Path + "/*", EFileAttrib_Directory, true, _bFollowLinks);
 
+			auto fSetOnDirectories = [&]
+				{
+					for (auto &Directory : SourceDirectories)
+						fSetOnDirectory(Directory.m_Path, Directory.m_Attribs);
+				}
+			;
+
 			fSetOnDirectory(_Path, SourceAttribs);
+
+#ifdef DPlatformFamily_Windows
+			// Build child ACLs against the new parent permissions.
+			SourceDirectories.f_Sort();
+			fSetOnDirectories();
+#endif
 
 			for (auto &File : SourceFiles)
 				fSetOnFile(File.m_Path, File.m_Attribs);
 
-			for (auto &Directory : SourceDirectories)
-				fSetOnDirectory(Directory.m_Path, Directory.m_Attribs);
+#ifndef DPlatformFamily_Windows
+			fSetOnDirectories();
+#endif
 		}
 		else
 			fSetOnFile(_Path, SourceAttribs);
@@ -2974,13 +3005,8 @@ namespace NMib::NFile
 			catch (CExceptionFile const &)
 			{
 				Attributes = CFile::fs_GetAttributesOnLink(_File);
-#	ifdef DPlatformFamily_Windows
-				if (CFile::fs_IsFileWritable(Attributes))
-					throw;
-#	else
 				if (!(Attributes & EFileAttrib_ReadOnly))
 					throw;
-#	endif
 			}
 
 			// The directory's permissions can still block the retry. Restore the entry's protection if deletion fails.
@@ -3001,7 +3027,7 @@ namespace NMib::NFile
 			if (Attributes & EFileAttrib_Link)
 				CFile::fs_SetAttributesOnLink(_File, Attributes & ~EFileAttrib_ReadOnly);
 			else
-				CFile::fs_MakeFileWritable(_File, true);
+				CFile::fs_SetAttributes(_File, Attributes & ~EFileAttrib_ReadOnly);
 #	else
 			// Pass the original mode bits so clearing the immutable flag preserves permissions.
 			CFile::fs_SetAttributesOnLink(_File, (Attributes & ~EFileAttrib_ReadOnly) | EFileAttrib_UnixAttributesValid);

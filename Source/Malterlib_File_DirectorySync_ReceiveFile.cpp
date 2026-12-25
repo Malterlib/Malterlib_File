@@ -135,7 +135,13 @@ namespace NMib::NFile
 
 					CFile::fs_CreateDirectory(CFile::fs_GetPath(Destination));
 
-					auto Attributes = EFileAttrib_UnixAttributesValid | EFileAttrib_UserRead | EFileAttrib_UserWrite;
+					constexpr EFileAttrib c_Private = EFileAttrib_UnixAttributesValid | EFileAttrib_UserRead | EFileAttrib_UserWrite;
+					EFileAttrib Attributes = c_Private;
+#ifdef DPlatformFamily_Windows
+					// Without a mode or owner, let new files inherit the directory ACL.
+					if (!(ManifestFile.m_Attributes & (EFileAttrib_AllUnixPermissions | EFileAttrib_UnixAttributesValid)) && !ManifestFile.m_Owner)
+						Attributes = EFileAttrib_None;
+#endif
 
 					if (Source != Destination)
 					{
@@ -205,7 +211,7 @@ namespace NMib::NFile
 								TempFileName
 								, EDirectorySyncStreamType_TempSourceDestination
 								, EFileOpen_Read | EFileOpen_Write | EFileOpen_DontTruncate | EFileOpen_ShareAll | EFileOpen_NoLocalCache
-								, Attributes
+								, c_Private // The temporary directory may allow wider access than the destination.
 							)
 						;
 						RSyncState.m_pClient = fg_Construct
@@ -256,10 +262,20 @@ namespace NMib::NFile
 
 								if (Config.m_SyncFlags & ESyncFlag_Attributes)
 								{
-									if (ManifestFile.m_Attributes & EFileAttrib_Link)
-										CFile::fs_SetAttributesOnLink(Destination, ManifestFile.m_Attributes | NMib::NFile::EFileAttrib_UnixAttributesValid);
+									// Treat missing mode bits as 0000 if the owner is known. An unreadable ACL can look the same.
+									EFileAttrib Attributes = ManifestFile.m_Attributes;
+									if ((Attributes & EFileAttrib_AllUnixPermissions) || ManifestFile.m_Owner)
+										Attributes |= EFileAttrib_UnixAttributesValid;
+
+#ifndef DPlatformFamily_Windows
+									// Preserve the directory's search bits instead of deriving all three from the executable flag.
+									if ((Attributes & (EFileAttrib_Directory | EFileAttrib_Link | EFileAttrib_UnixAttributesValid)) == EFileAttrib_Directory)
+										Attributes |= EFileAttrib_UnixAttributesValid | (CFile::fs_GetAttributes(Destination) & EFileAttrib_AllUnixPermissions);
+#endif
+									if (Attributes & EFileAttrib_Link)
+										CFile::fs_SetAttributesOnLink(Destination, Attributes);
 									else
-										CFile::fs_SetAttributes(Destination, ManifestFile.m_Attributes | NMib::NFile::EFileAttrib_UnixAttributesValid);
+										CFile::fs_SetAttributes(Destination, Attributes);
 								}
 
 								if (Config.m_SyncFlags & ESyncFlag_Group)
