@@ -103,6 +103,8 @@ namespace NMib::NFile
 						if (!CFile::fs_IsPathAbsolute(ManifestFile.m_SymlinkData))
 							Flags |= ESymbolicLinkFlag_Relative;
 
+						// The files are received at the same time, so the directory of the link may not be there yet
+						CFile::fs_CreateDirectory(CFile::fs_GetPath(Destination));
 						CFile::fs_CreateSymbolicLink(ManifestFile.m_SymlinkData, Destination, ManifestFile.m_Attributes, Flags);
 
 						return true;
