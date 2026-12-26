@@ -23,7 +23,7 @@ namespace NMib::NFile
 	{
 		bool operator == (CDirectoryManifestFile const &_Right) const noexcept;
 
-		NStr::CStr const &f_GetFileName() const;
+		DMibReturnsPart() NStr::CStr const &f_GetFileName() const;
 		bool f_IsDirectory() const;
 		bool f_IsFile() const;
 		bool f_IsLink() const;
@@ -65,7 +65,7 @@ namespace NMib::NFile
 		};
 
 		static NStr::CStr fs_ParseWildcard(NStr::CStr const &_Wildcard, bool &o_bRecursive);
-		CDirectoryManifestConfig const &f_Validate() const;
+		DMibReturnsPart() CDirectoryManifestConfig const &f_Validate() const;
 		void f_AppendConfig(CDirectoryManifestConfig const &_Config);
 
 		template <typename tf_CStream>
