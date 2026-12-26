@@ -760,7 +760,7 @@ namespace NMib::NFile
 			)
 			-> bool
 		;
-		static bool fsp_CopyFileDiffDate(NContainer::CByteVector const &_SourceData, NStr::CStr const &_ToFileName, NTime::CTime const &_FileTime, EFileAttrib _AddAttribs);
+		static bool fsp_CopyFileDiffDate(NContainer::CByteVector const &_SourceData, NStr::CStr const &_ToFileName, NTime::CTime const &_FileTime, EFileAttrib _AddAttribs, bool &o_bChanged);
 		static auto fsp_CopyFileDiff
 			(
 				NStr::CStr const &_FromFileName

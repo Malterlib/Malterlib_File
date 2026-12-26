@@ -482,16 +482,35 @@ namespace NMib::NFile
 	{
 		if (mp_pFile)
 		{
+			// Even a failed close can release the descriptor for reuse.
+			auto fClose = [&]
+				{
+					NSys::NFile::fg_Close(fg_Exchange(mp_pFile, nullptr));
+				}
+			;
 			try
 			{
-				fp_FlushCache();
-				NSys::NFile::fg_Close(mp_pFile);
-				mp_pFile = nullptr;
+				try
+				{
+					fp_FlushCache();
+				}
+				catch (CExceptionFile const &)
+				{
+					mp_bCacheDirty = false;
+					try
+					{
+						fClose();
+					}
+					catch (CExceptionFile const &)
+					{
+						// Preserve the flush error if close also fails.
+					}
+					throw;
+				}
+				fClose();
 			}
 			catch (CExceptionFile const &)
 			{
-				NSys::NFile::fg_Close(mp_pFile);
-				mp_pFile = nullptr;
 				if (_bCanThrow)
 					throw;
 			}
@@ -1038,6 +1057,7 @@ namespace NMib::NFile
 		InFile.f_Open(_FileFrom, EFileOpen_Read | EFileOpen_ShareAll);
 		OutFile.f_Open(_FileTo, EFileOpen_Write | EFileOpen_ShareAll);
 		fs_CopyFileRaw(InFile, OutFile);
+		OutFile.f_Close();
 	}
 
 	void CFile::fs_CreateSymbolicLink(NMib::NStr::CStr const &_FileFrom, NMib::NStr::CStr const &_FileTo, EFileAttrib _Type, ESymbolicLinkFlag _Flags)
@@ -1192,6 +1212,7 @@ namespace NMib::NFile
 		CFile OutFile;
 		OutFile.f_Open(_FileTo, EFileOpen_Write | EFileOpen_ShareAll);
 		OutFile.f_Write(_FileFrom.f_GetArray(), _FileFrom.f_GetLen());
+		OutFile.f_Close();
 	}
 
 	void CFile::fs_WriteFileSecure(NContainer::CSecureByteVector const &_FileFrom, NStr::CStr const &_FileTo)
@@ -1199,6 +1220,7 @@ namespace NMib::NFile
 		CFile OutFile;
 		OutFile.f_Open(_FileTo, EFileOpen_Write | EFileOpen_ShareAll | EFileOpen_NoLocalCache);
 		OutFile.f_Write(_FileFrom.f_GetArray(), _FileFrom.f_GetLen());
+		OutFile.f_Close();
 	}
 
 	bool CFile::fs_FileIsSame(NContainer::CByteVector const &_SourceData, NStr::CStr const &_ToFileName)
@@ -1459,6 +1481,7 @@ namespace NMib::NFile
 
 				// Take "now" after securing the data so a slow read does not backdate the copy.
 				File.f_SetWriteTime(_bFileTimeIsNow ? NTime::CTime::fs_NowUTC() : _FileTime);
+				File.f_Close();
 			}
 
 			CFile::fs_AtomicReplaceFile(TempFileName, _ToFileName);
@@ -1487,20 +1510,22 @@ namespace NMib::NFile
 		int32 nTimes = 20 * 30; // 30 seconds
 		while (1)
 		{
+			bool bChanged = false;
 			try
 			{
-				return fsp_CopyFileDiffDate(_SourceData, _ToFileName, _FileTime, _AddAttribs);
+				return fsp_CopyFileDiffDate(_SourceData, _ToFileName, _FileTime, _AddAttribs, bChanged);
 			}
 			catch (CExceptionFile const &)
 			{
-				if (--nTimes == 0)
+				// The timestamp of a partial copy can make a retry skip the write.
+				if (bChanged || --nTimes == 0)
 					throw;
 				NSys::fg_Thread_Sleep(NMisc::fg_GetRandomFloat() * 0.100);
 			}
 		}
 	}
 
-	bool CFile::fsp_CopyFileDiffDate(NContainer::CByteVector const &_SourceData, NStr::CStr const &_ToFileName, NTime::CTime const &_FileTime, EFileAttrib _AddAttribs)
+	bool CFile::fsp_CopyFileDiffDate(NContainer::CByteVector const &_SourceData, NStr::CStr const &_ToFileName, NTime::CTime const &_FileTime, EFileAttrib _AddAttribs, bool &o_bChanged)
 	{
 		NFile::CFile File;
 		NTime::CTime OldTime;
@@ -1532,6 +1557,7 @@ namespace NMib::NFile
 		NStream::CFilePos SourceLen = _SourceData.f_GetLen();
 		File.f_SetPosition(0);
 		File.f_SetLength(SourceLen);
+		o_bChanged = true;
 		File.f_Write(_SourceData.f_GetArray(), SourceLen);
 		if (_AddAttribs != EFileAttrib_None)
 		{
@@ -1539,6 +1565,8 @@ namespace NMib::NFile
 			File.f_SetAttributes(CurrentAttribs | _AddAttribs);
 		}
 		File.f_SetWriteTime(_FileTime);
+		File.f_Close();
+
 		return true;
 	}
 
@@ -2587,6 +2615,7 @@ namespace NMib::NFile
 		if (_bAddBOM)
 			File.f_Write(BOM, 3);
 		File.f_Write(UTF8.f_GetStr(), UTF8.f_GetLen());
+		File.f_Close();
 	}
 
 	NStr::CStr CFile::fs_ReadStringFromFile(NStr::CStr const &_Path, bool _bAssumeUTF8)
@@ -2609,6 +2638,7 @@ namespace NMib::NFile
 		if (_bAddBOM)
 			File.f_Write(BOM, 3);
 		File.f_Write(UTF8.f_GetStr(), UTF8.f_GetLen());
+		File.f_Close();
 	}
 
 	NStr::CStrNonTracked CFile::fs_ReadStringFromFile(NStr::CStrNonTracked const &_Path, bool _bAssumeUTF8)
@@ -2634,6 +2664,7 @@ namespace NMib::NFile
 		CFile File;
 		File.f_Open(_Path, EFileOpen_Write | EFileOpen_ShareAll);
 		File.f_Write(_Data.f_GetArray(), _Data.f_GetLen());
+		File.f_Close();
 	}
 
 	NContainer::CByteVector CFile::fs_ReadFile(NStr::CStr const &_Path)
@@ -2651,6 +2682,7 @@ namespace NMib::NFile
 		CFile File;
 		File.f_Open(_Path, EFileOpen_Write | EFileOpen_ShareAll | EFileOpen_NoLocalCache);
 		File.f_Write(_Data.f_GetArray(), _Data.f_GetLen());
+		File.f_Close();
 	}
 
 	NContainer::CSecureByteVector CFile::fs_ReadFileSecure(NStr::CStr const &_Path)

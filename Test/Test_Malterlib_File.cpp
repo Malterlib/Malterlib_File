@@ -2011,6 +2011,93 @@ namespace
 			DMibExpect(CFile::fs_ReadStringFromFile(TestDir / "Replaced/Inner.txt"), ==, "inner\n");
 		};
 
+#ifdef DPlatformFamily_Windows
+		DMibTestSuite("Write errors when a file is closed")
+		{
+			CStr File = CFile::fs_GetProgramDirectory() / "TestFile/WriteError";
+			CFile::fs_CreateDirectory(CFile::fs_GetPath(File));
+			CFile::fs_WriteStringToFile(File, "Test");
+
+			// Allow the open but block the write when the cache flushes.
+			HANDLE pLocked = CreateFileW
+				(
+					NMib::NFile::NPlatform::fg_ConvertToWindowsPathLocal(File)
+					, GENERIC_READ
+					, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+					, nullptr
+					, OPEN_EXISTING
+					, 0
+					, nullptr
+				)
+			;
+			DMibAssertTrue(pLocked != INVALID_HANDLE_VALUE);
+			DMibExpectTrue(LockFile(pLocked, 0, 0, 1024, 0));
+
+			auto fIsReported = [](auto &&_fWrite) -> bool
+				{
+					try
+					{
+						_fWrite();
+					}
+					catch (CExceptionFile const &)
+					{
+						return true;
+					}
+
+					return false;
+				}
+			;
+			DMibExpectTrue
+				(
+					fIsReported
+					(
+						[&]
+						{
+							CFile::fs_WriteStringToFile(File, "Other");
+						}
+					)
+				)
+			;
+			DMibExpectTrue
+				(
+					fIsReported
+					(
+						[&]
+						{
+							CFile::fs_WriteFile(File, CByteVector{1, 2, 3});
+						}
+					)
+				)
+			;
+			DMibExpectTrue(UnlockFile(pLocked, 0, 0, 1024, 0));
+
+			{
+				DMibTestPath("When only a newer file is copied");
+				CFile::fs_WriteStringToFile(File, "Test");
+				// The lock beyond the original end blocks the longer write.
+				OVERLAPPED Offset{};
+				Offset.Offset = 100;
+				DMibExpectTrue(LockFileEx(pLocked, LOCKFILE_FAIL_IMMEDIATELY, 0, 1024, 0, &Offset));
+				CByteVector Longer;
+				Longer.f_SetLen(1000);
+				NTime::CTime Newer = NTime::CTime::fs_NowUTC() + NTime::CTimeSpanConvert::fs_CreateSpanFromSeconds(3600.0);
+				DMibExpectTrue
+					(
+						fIsReported
+						(
+							[&]
+							{
+								CFile::fs_CopyFileDiffDate(Longer, File, Newer, EFileAttrib_None);
+							}
+						)
+					)
+				;
+			}
+			CloseHandle(pLocked);
+			CFile::fs_DeleteFile(File);
+		};
+#endif
+
 		DMibTestSuite("Same As Empty File")
 		{
 			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestSameAsEmpty";
@@ -2036,6 +2123,28 @@ namespace
 		};
 
 #ifndef DPlatformFamily_Windows
+		DMibTestSuite("A file that fails to close")
+		{
+			CStr Path = CFile::fs_GetProgramDirectory() / "FileTestClose";
+			CFile File;
+			File.f_Open(Path, EFileOpen_Write | EFileOpen_ShareAll);
+
+			DMibAssert(close(int(umint(File.f_GetOSFile()))), ==, 0);
+
+			bool bReported = false;
+			try
+			{
+				File.f_Close();
+			}
+			catch (CExceptionFile const &)
+			{
+				bReported = true;
+			}
+			DMibExpectTrue(bReported);
+			DMibExpectFalse(File.f_IsValid());
+			CFile::fs_DeleteFile(Path);
+		};
+
 		DMibTestSuite("Deleting a directory with a link to a read-only file")
 		{
 			CStr Root = CFile::fs_GetProgramDirectory() / "FileTestReadOnlyLink";
