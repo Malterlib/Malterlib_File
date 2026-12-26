@@ -462,7 +462,7 @@ namespace NMib::NFile
 				, NStr::CStr const &_ToFileName
 				, NTime::CTime const &_FileTime
 				, EFileAttrib _AddAttribs = EFileAttrib_None
-				, NFunction::TCFunction<EDiffCopyChangeAction (CFile::EDiffCopyChange _Change, NStr::CStr const &_Source, NStr::CStr const &_Destination, NStr::CStr const &_Link)>
+				, DMibRunsGivenFunctionInPlace NFunction::TCFunction<EDiffCopyChangeAction (CFile::EDiffCopyChange _Change, NStr::CStr const &_Source, NStr::CStr const &_Destination, NStr::CStr const &_Link)>
 				const &_fOnChange = {}
 			)
 			-> bool
