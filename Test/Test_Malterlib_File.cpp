@@ -2170,6 +2170,38 @@ namespace
 			CFile::fs_DeleteDirectoryRecursive(Root, true);
 		};
 
+		DMibTestSuite("Mode of a link")
+		{
+			CStr Directory = CFile::fs_GetProgramDirectory() / "FileTestLinkMode";
+			if (CFile::fs_FileExists(Directory))
+				CFile::fs_DeleteDirectoryRecursive(Directory, true);
+			CFile::fs_CreateDirectory(Directory);
+			CStr File = Directory / "File";
+			CStr Link = Directory / "Link";
+			CFile::fs_WriteStringToFile(File, "Test");
+			chmod(File, 0600);
+			CFile::fs_CreateSymbolicLink(File, Link, EFileAttrib_File, ESymbolicLinkFlag_None);
+
+			constexpr EFileAttrib c_Mode = EFileAttrib_UserRead | EFileAttrib_UserWrite | EFileAttrib_GroupRead;
+			CFile::fs_SetAttributesOnLink(Link, c_Mode | EFileAttrib_UnixAttributesValid);
+			struct stat Stats
+			{
+			};
+			DMibExpect(lstat(Link, &Stats), ==, 0);
+#	ifdef DPlatformFamily_Linux
+			DMibExpect(Stats.st_mode & 0777, ==, 0777);
+#	else
+			DMibExpect(Stats.st_mode & 0777, ==, 0640);
+#	endif
+			DMibExpect(stat(File, &Stats), ==, 0);
+			DMibExpect(Stats.st_mode & 0777, ==, 0600);
+
+			constexpr EFileAttrib c_DirectoryMode = EFileAttrib_UserRead | EFileAttrib_UserWrite | EFileAttrib_UserExecute;
+			CFile::fs_SetUnixAttributesRecursive(Directory, c_Mode, c_DirectoryMode);
+			DMibExpectFalse(CFile::fs_SetUnixAttributesRecursive(Directory, c_Mode, c_DirectoryMode));
+			CFile::fs_DeleteDirectoryRecursive(Directory, true);
+		};
+
 		DMibTestSuite("Recursive permissions in a directory that can't be searched")
 		{
 			CStr Directory = CFile::fs_GetProgramDirectory() / "FileTestUnsearchable";

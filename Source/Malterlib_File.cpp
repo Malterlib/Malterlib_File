@@ -2172,6 +2172,10 @@ namespace NMib::NFile
 		auto fSetAttributesOnLink = [&](NStr::CStr const &_Path, EFileAttrib _Attributes, EFileAttrib _Previous)
 			{
 				EFileAttrib Current = fs_GetAttributesOnLink(_Path);
+#ifdef DPlatformFamily_Linux
+				if (Current & EFileAttrib_Link)
+					return; // Linux cannot apply a different link mode, so the mismatch would persist.
+#endif
 				bool bChanged = (Current & EFileAttrib_AllUnixPermissions) != (_Attributes & EFileAttrib_AllUnixPermissions);
 				bRet = bRet || bChanged;
 #ifdef DPlatformFamily_Windows
