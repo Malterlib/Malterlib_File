@@ -190,6 +190,8 @@ namespace NMib::NFile
 								, pConfig->m_QueueSize / pConfig->m_RSyncConcurrency
 								, nullptr
 								, ClientFlags
+								, ManifestFile.m_Length
+								, NConcurrency::CActorDistributionManager::mc_MaxMessageSize - NConcurrency::CActorDistributionManager::mc_RemoteCallOverhead
 							)
 						;
 					}
@@ -219,6 +221,8 @@ namespace NMib::NFile
 								, pConfig->m_QueueSize / pConfig->m_RSyncConcurrency
 								, &*RSyncState.m_pTempStream
 								, ClientFlags
+								, ManifestFile.m_Length
+								, NConcurrency::CActorDistributionManager::mc_MaxMessageSize - NConcurrency::CActorDistributionManager::mc_RemoteCallOverhead
 							)
 						;
 					}

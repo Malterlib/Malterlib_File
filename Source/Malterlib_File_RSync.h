@@ -38,6 +38,8 @@ namespace NMib::NFile
 				, uint32 _MaxQueue
 				, NStream::CBinaryStream *_pTempStream = nullptr
 				, ERSyncFlag _Flags = ERSyncFlag_ClientTruncateOutput
+				, uint64 _ExpectedFileSize = 0
+				, uint64 _MaxFirstReplySize = 0
 			)
 		;
 		~CRSyncClient();

@@ -327,6 +327,100 @@ namespace
 				}
 			}
 		};
+		DMibTestSuite("Limited First Reply")
+		{
+			auto fPattern = [](umint _nBytes) -> CIOByteVector
+				{
+					CIOByteVector Data;
+					Data.f_SetLen(_nBytes);
+					uint32 Value = 1;
+					for (umint iByte = 0; iByte < _nBytes; ++iByte)
+					{
+						Value = Value * 1664525 + 1013904223;
+						Data[iByte] = uint8(Value >> 24);
+					}
+
+					return Data;
+				}
+			;
+
+			// Returns the number of bytes that were transferred instead of taken from the old file
+			auto fSync = [](CIOByteVector const &_Old, CIOByteVector const &_New, uint32 _MaxChunkSize, uint64 _MaxFirstReplySize) -> uint64
+				{
+					TCBinaryStreamMemoryConstRef<NStream::CBinaryStreamDefault, CIOByteVector> ServerStream(_New);
+					TCBinaryStreamMemoryConstRef<NStream::CBinaryStreamDefault, CIOByteVector> OldStream(_Old);
+					TCBinaryStreamMemory<NStream::CBinaryStreamDefault, CIOByteVector> NewStream;
+
+					CRSyncServer Server(ServerStream, 8 * 1024 * 1024, ERSyncFlag_UseSHA256);
+					CRSyncClient Client
+						(
+							OldStream
+							, NewStream
+							, 256
+							, _MaxChunkSize
+							, 8 * 1024 * 1024
+							, 1024 * 1024
+							, nullptr
+							, ERSyncFlag_ClientTruncateOutput | ERSyncFlag_UseSHA256
+							, _New.f_GetLen()
+							, _MaxFirstReplySize
+						)
+					;
+
+					bool bWantOneMoreProcess = false;
+					CIOByteVector Request;
+					Client.f_ProcessPacket({}, Request, bWantOneMoreProcess, nullptr);
+
+					CIOByteVector Reply;
+					Server.f_ProcessPacket(Request, Reply, nullptr);
+					DMibExpect(Reply.f_GetLen(), <=, _MaxFirstReplySize);
+
+					bool bDone = false;
+					for (umint iPacket = 0; !bDone && iPacket < 64; ++iPacket)
+					{
+						Request.f_Clear();
+						bDone = Client.f_ProcessPacket(Reply, Request, bWantOneMoreProcess, nullptr);
+						Reply.f_Clear();
+						if (!bDone && !Request.f_IsEmpty())
+							Server.f_ProcessPacket(Request, Reply, nullptr);
+					}
+					DMibExpectTrue(bDone);
+					DMibTest(DMibExpr(NewStream.f_MoveVector()) == DMibExpr(_New))(ETestFlag_NoValues);
+
+					return Client.f_GetRawBytes();
+				}
+			;
+
+			{
+				DMibTestPath("Small file that has grown a lot");
+
+				CIOByteVector New = fPattern(256 * 1024);
+				DMibExpect(fSync(fPattern(600), New, 4 * 1024 * 1024, 4 * 1024), ==, New.f_GetLen());
+			}
+			{
+				DMibTestPath("Partial last chunk at the limit");
+
+				// The partial chunk needs the first checksum that does not fit
+				CIOByteVector New = fPattern(201 * 256 + 1);
+				DMibExpect(fSync(fPattern(600), New, 4 * 1024 * 1024, 4 * 1024), ==, New.f_GetLen());
+			}
+			{
+				DMibTestPath("Checksums that just fit");
+
+				// 201 chunks of 256 bytes. One more checksum would exceed the limit.
+				CIOByteVector New = fPattern(201 * 256);
+				DMibExpect(fSync(fPattern(600), New, 4 * 1024 * 1024, 4 * 1024), <, New.f_GetLen());
+			}
+			{
+				DMibTestPath("Large file that has barely changed");
+
+				// 1024 chunks of 256 bytes would need more than 20 KiB of checksums
+				CIOByteVector Old = fPattern(256 * 1024);
+				CIOByteVector New = Old;
+				New[100 * 1024] ^= 0xff;
+				DMibExpect(fSync(Old, New, 256, 4 * 1024), <=, 8 * 1024);
+			}
+		};
 		DMibTestCategory(CTestCategory("Custom files"))
 		{
 			DMibTestSuite("Almost same")

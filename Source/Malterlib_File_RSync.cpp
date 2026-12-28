@@ -1124,6 +1124,8 @@ namespace NMib::NFile
 				, uint32 _MaxQueue
 				, NStream::CBinaryStream *_pTempStream
 				, ERSyncFlag _Flags
+				, uint64 _ExpectedFileSize
+				, uint64 _MaxFirstReplySize
 			)
 		;
 
@@ -1198,6 +1200,8 @@ namespace NMib::NFile
 		uint32 mp_MaxPacketSize = 0;
 		uint32 mp_MaxInFlightPackets = 0;
 
+		uint64 mp_ExpectedFileSize = 0;
+		uint64 mp_MaxFirstReplySize = 0;
 		uint64 mp_FileSize = 0;
 		uint64 mp_RawBytes = 0;
 		uint64 mp_RawBytesTotal = 0;
@@ -1235,6 +1239,8 @@ namespace NMib::NFile
 			, uint32 _MaxQueue
 			, NStream::CBinaryStream *_pTempStream
 			, ERSyncFlag _Flags
+			, uint64 _ExpectedFileSize
+			, uint64 _MaxFirstReplySize
 		)
 		: mp_OldFile(_OldFile)
 		, mp_NewFile(_NewFile)
@@ -1244,6 +1250,8 @@ namespace NMib::NFile
 		, mp_CurrentChunkSize(_MaxChunkSize)
 		, mp_MaxInFlightPackets(fg_Max(_MaxQueue / mcp_OutstandingPerPacket, 1u))
 		, mp_MaxPacketSize(_MaxPacketSize)
+		, mp_ExpectedFileSize(_ExpectedFileSize)
+		, mp_MaxFirstReplySize(_MaxFirstReplySize)
 		, mp_Flags(_Flags)
 	{
 		DMibCheck(&_OldFile != &_NewFile || _pTempStream);
@@ -1722,6 +1730,27 @@ namespace NMib::NFile
 					OldFileSize = 0;
 				while (mp_MaxChunkSize && mp_MaxChunkSize > OldFileSize / 2)
 					mp_MaxChunkSize >>= 1;
+
+				// The first reply has a checksum for every chunk of the new file. Use larger chunks when it would get too large, also larger than the caller's
+				// maximum, as long as the old file has some to compare with. A small file that has grown a lot is transferred without checksums, since at most the old file could be reused.
+				auto fFirstReplyTooLarge = [&]
+					{
+						constexpr uint64 c_HeaderSize = 64; // Room for the headers of the packet and of the message that carries it
+						uint64 nChunks = mp_ExpectedFileSize / mp_MaxChunkSize + (mp_ExpectedFileSize % mp_MaxChunkSize ? 1 : 0);
+
+						return mp_MaxFirstReplySize < c_HeaderSize || nChunks > (mp_MaxFirstReplySize - c_HeaderSize) / gc_ChecksumNetworkSize;
+					}
+				;
+				if (mp_MaxFirstReplySize && mp_MaxChunkSize && fFirstReplyTooLarge())
+				{
+					constexpr uint32 c_LargestChunkSize = 64 * 1024 * 1024;
+					while (fFirstReplyTooLarge() && mp_MaxChunkSize <= c_LargestChunkSize / 2 && mp_MaxChunkSize <= OldFileSize / 4)
+						mp_MaxChunkSize <<= 1;
+
+					if (fFirstReplyTooLarge())
+						mp_MaxChunkSize = 0;
+				}
+
 				mp_CurrentChunkSize = mp_MaxChunkSize;
 
 				CPacket_ClientInit Init;
@@ -1856,9 +1885,11 @@ namespace NMib::NFile
 			, uint32 _MaxQueue
 			, NStream::CBinaryStream *_pTempStream
 			, ERSyncFlag _Flags
+			, uint64 _ExpectedFileSize
+			, uint64 _MaxFirstReplySize
 		)
 	{
-		mp_pImpl = fg_Construct<CImplementation>(_OldFile, _NewFile, _MinChunkSize, _MaxChunkSize, _MaxPacketSize, _MaxQueue, _pTempStream, _Flags);
+		mp_pImpl = fg_Construct<CImplementation>(_OldFile, _NewFile, _MinChunkSize, _MaxChunkSize, _MaxPacketSize, _MaxQueue, _pTempStream, _Flags, _ExpectedFileSize, _MaxFirstReplySize);
 	}
 
 	CRSyncClient::~CRSyncClient()
