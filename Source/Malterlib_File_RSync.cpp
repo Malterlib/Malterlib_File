@@ -1918,4 +1918,30 @@ namespace NMib::NFile
 	{
 		return mp_pImpl->f_GetProgress(_Stage, _Stages, _BytesTransfered, _TotalBytes);
 	}
+
+	// CRSyncClient matches replies with its requests by their order, but the results of actor calls can reach the caller in another order. Call
+	// this when a request is sent, add its reply with the returned number, and process what f_TakeReply returns.
+	uint64 CRSyncReplyQueue::f_AddRequest()
+	{
+		return mp_nRequests++;
+	}
+
+	void CRSyncReplyQueue::f_AddReply(uint64 _iRequest, CIOByteVector &&_Reply)
+	{
+		mp_Replies[_iRequest] = fg_Move(_Reply);
+	}
+
+	// Returns the reply of the oldest request whose reply has not been taken, or nothing until it has been added.
+	NStorage::TCOptional<CIOByteVector> CRSyncReplyQueue::f_TakeReply()
+	{
+		auto *pReply = mp_Replies.f_FindEqual(mp_nTakenReplies);
+		if (!pReply)
+			return {};
+
+		NStorage::TCOptional<CIOByteVector> Reply = fg_Move(*pReply);
+		mp_Replies.f_Remove(pReply);
+		++mp_nTakenReplies;
+
+		return Reply;
+	}
 }

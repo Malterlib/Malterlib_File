@@ -327,6 +327,35 @@ namespace
 				}
 			}
 		};
+		DMibTestSuite("Reply Order")
+		{
+			CRSyncReplyQueue Queue;
+			TCVector<uint64> Requests;
+			for (umint iRequest = 0; iRequest < 3; ++iRequest)
+				Requests.f_Insert(Queue.f_AddRequest());
+
+			DMibAssert(Requests, ==, (TCVector<uint64>{0, 1, 2}));
+
+			TCVector<umint> TakenLengths;
+			auto fAddReply = [&](uint64 _iRequest, umint _nBytes)
+				{
+					CIOByteVector Reply;
+					Reply.f_SetLen(_nBytes);
+					Queue.f_AddReply(_iRequest, fg_Move(Reply));
+
+					while (auto Taken = Queue.f_TakeReply())
+						TakenLengths.f_Insert(Taken->f_GetLen());
+				}
+			;
+
+			fAddReply(2, 30);
+			fAddReply(1, 20);
+			DMibExpectTrue(TakenLengths.f_IsEmpty());
+
+			fAddReply(0, 10);
+			DMibExpect(TakenLengths, ==, (TCVector<umint>{10, 20, 30}));
+		};
+
 		DMibTestSuite("Limited First Reply")
 		{
 			auto fPattern = [](umint _nBytes) -> CIOByteVector

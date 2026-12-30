@@ -60,6 +60,18 @@ namespace NMib::NFile
 		struct CImplementation;
 		NStorage::TCUniquePointer<CImplementation> mp_pImpl;
 	};
+
+	struct CRSyncReplyQueue
+	{
+		uint64 f_AddRequest();
+		void f_AddReply(uint64 _iRequest, NContainer::CIOByteVector &&_Reply);
+		NStorage::TCOptional<NContainer::CIOByteVector> f_TakeReply();
+
+	private:
+		NContainer::TCMap<uint64, NContainer::CIOByteVector> mp_Replies;
+		uint64 mp_nRequests = 0;
+		uint64 mp_nTakenReplies = 0;
+	};
 }
 
 #ifndef DMibPNoShortCuts

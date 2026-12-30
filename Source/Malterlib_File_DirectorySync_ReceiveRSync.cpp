@@ -67,7 +67,7 @@ namespace NMib::NFile
 			{
 				State.m_ByteStats.m_nOutgoing += ToSendToServer.f_GetLen();
 
-				State.m_fRunProtocol(fg_Move(ToSendToServer)) > [_pState, _Promise](TCAsyncResult<CIOByteVector> &&_ServerPacket)
+				State.m_fRunProtocol(fg_Move(ToSendToServer)) > [_pState, _Promise, iRequest = State.m_ReplyQueue.f_AddRequest()](TCAsyncResult<CIOByteVector> &&_ServerPacket)
 					{
 						if (!_ServerPacket)
 						{
@@ -76,7 +76,16 @@ namespace NMib::NFile
 							return;
 						}
 
-						fsp_RunRSyncProtocol(_pState, fg_Move(*_ServerPacket), _Promise);
+						auto &ReplyQueue = _pState->m_ReplyQueue;
+						ReplyQueue.f_AddReply(iRequest, fg_Move(*_ServerPacket));
+						while (!_Promise.f_IsSet())
+						{
+							auto Reply = ReplyQueue.f_TakeReply();
+							if (!Reply)
+								break;
+
+							fsp_RunRSyncProtocol(_pState, fg_Move(*Reply), _Promise);
+						}
 					}
 				;
 			}

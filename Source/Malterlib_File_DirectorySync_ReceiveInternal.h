@@ -39,6 +39,7 @@ namespace NMib::NFile
 			TCUniquePointer<NStream::CBinaryStream> m_pTempStream = fg_Construct<TCBinaryStreamFile<>>();
 
 			TCUniquePointer<CRSyncClient> m_pClient;
+			CRSyncReplyQueue m_ReplyQueue;
 
 			CDirectorySyncClient::FRunRSync m_fRunProtocol;
 
