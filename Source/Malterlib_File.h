@@ -324,6 +324,7 @@ namespace NMib::NFile
 			EFileAttrib m_AttribMask = EFileAttrib_Directory | EFileAttrib_File;
 			bool m_bRecursive;
 			bool m_bFollowLinks = false;
+			bool m_bFailOnError = false; // Propagate file exceptions instead of returning partial search results.
 			NContainer::TCVector<NStr::CStr> m_ExcludePatterns;
 			NFunction::TCFunctionNoAlloc<void ()> m_fCheckAbort;
 		};

@@ -73,11 +73,19 @@ namespace NMib::NFile
 
 	namespace
 	{
+		// fg_FindNext can return a name without its type. Treating an unknown entry as a file can skip an entire subtree.
+		void fg_CheckFoundAttributes(NStr::CStr const &_Path, EFileAttrib _Attribs, bool _bRequireAttributes)
+		{
+			if (_bRequireAttributes && !(_Attribs & (EFileAttrib_Directory | EFileAttrib_File | EFileAttrib_Link)))
+				DMibErrorFile(NStr::CStr(NStr::CStr::CFormat("Could not read the attributes of '{}'") << _Path));
+		}
+
 		void fg_FindFilesLeaf
 			(
 				NStr::CStr const &_FindPath
 				, NFunction::TCFunctionNoAlloc<bool (NStr::CStr const &_FileName, EFileAttrib _Attribs, bool _bPreRecurse)> const &_fFoundFile
 				, bool _bCatchExceptions
+				, bool _bRequireAttributes
 				, NFunction::TCFunctionNoAlloc<void ()> const &_fCheckAbort
 			)
 		{
@@ -95,6 +103,7 @@ namespace NMib::NFile
 					NStr::CStr const *pPath = NSys::NFile::fg_FindNext(pFind, Attribs);
 					while (pPath)
 					{
+						fg_CheckFoundAttributes(*pPath, Attribs, _bRequireAttributes);
 						if ((Attribs & EFileAttrib_Directory) && !(Attribs & EFileAttrib_Link))
 						{
 							_fFoundFile(*pPath, Attribs, true);
@@ -128,6 +137,7 @@ namespace NMib::NFile
 				, NStr::CStr const &_Pattern
 				, NFunction::TCFunctionNoAlloc<bool (NStr::CStr const &_FileName, EFileAttrib _Attribs, bool _bPreRecurse)> const &_fFoundFile
 				, bool _bCatchExceptions
+				, bool _bRequireAttributes
 				, NFunction::TCFunctionNoAlloc<void ()> const &_fCheckAbort
 			)
 		{
@@ -147,11 +157,12 @@ namespace NMib::NFile
 
 						while (pPath)
 						{
+							fg_CheckFoundAttributes(*pPath, Attribs, _bRequireAttributes);
 							if ((Attribs & EFileAttrib_Directory) && !(Attribs & EFileAttrib_Link))
 							{
 								if (_fFoundFile(*pPath, Attribs, true))
 								{
-									fg_FindFilesRecurse(*pPath + "/", _Pattern, _fFoundFile, _bCatchExceptions, _fCheckAbort);
+									fg_FindFilesRecurse(*pPath + "/", _Pattern, _fFoundFile, _bCatchExceptions, _bRequireAttributes, _fCheckAbort);
 									_fFoundFile(*pPath, Attribs, false);
 								}
 							}
@@ -186,6 +197,7 @@ namespace NMib::NFile
 				, bool _bCatchExceptions
 				, bool _bRecursive
 				, NFunction::TCFunctionNoAlloc<void ()> const &_fCheckAbort = {}
+				, bool _bRequireAttributes = false
 			)
 		{
 			if (_bRecursive)
@@ -194,10 +206,10 @@ namespace NMib::NFile
 				NStr::CStr BasePath = CFile::fs_GetPath(Whole) + "/";
 				NStr::CStr Pattern = Whole.f_Extract(BasePath.f_GetLen());
 
-				fg_FindFilesRecurse(BasePath, Pattern, _fFoundFile, _bCatchExceptions, _fCheckAbort);
+				fg_FindFilesRecurse(BasePath, Pattern, _fFoundFile, _bCatchExceptions, _bRequireAttributes, _fCheckAbort);
 			}
 			else
-				fg_FindFilesLeaf(_FindPath, _fFoundFile, _bCatchExceptions, _fCheckAbort);
+				fg_FindFilesLeaf(_FindPath, _fFoundFile, _bCatchExceptions, _bRequireAttributes, _fCheckAbort);
 		}
 	}
 
@@ -2085,7 +2097,7 @@ namespace NMib::NFile
 			}
 		;
 
-		fg_FindFiles(_Options.m_Path, fg_DefaultFindFilter(&_Options, &fFoundFile), true, _Options.m_bRecursive, _Options.m_fCheckAbort);
+		fg_FindFiles(_Options.m_Path, fg_DefaultFindFilter(&_Options, &fFoundFile), !_Options.m_bFailOnError, _Options.m_bRecursive, _Options.m_fCheckAbort, _Options.m_bFailOnError);
 
 		return Files;
 	}

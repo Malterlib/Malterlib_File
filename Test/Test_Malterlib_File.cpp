@@ -1,6 +1,7 @@
 // Copyright © Unbroken AB
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <Mib/File/DirectoryManifest>
 #include <Mib/Test/Exception>
 #include <Mib/File/VirtualFS>
 
@@ -2485,6 +2486,18 @@ namespace
 			DMibExpect(Difference.f_GetSeconds(), <, int64(1));
 		};
 
+		DMibTestSuite("Manifest Fails on Missing Root")
+		{
+			CDirectoryManifestConfig Config;
+			Config.m_Root = CFile::fs_GetProgramDirectory() / "FileTestMissingRoot";
+			DMibAssertFalse(CFile::fs_FileExists(Config.m_Root));
+
+			DMibExpectTrue(CDirectoryManifest::fs_GetManifest(Config, {}).m_Files.f_IsEmpty());
+
+			Config.m_Flags |= EDirectoryManifestConfigFlag::mc_FailOnError;
+			DMibExpectExceptionType(CDirectoryManifest::fs_GetManifest(Config, {}), CExceptionFile);
+		};
+
 #ifndef DPlatformFamily_Windows
 		DMibTestSuite("A file that fails to close")
 		{
@@ -2931,6 +2944,46 @@ namespace
 #	endif
 
 #	ifndef DPlatformFamily_Windows
+		DMibTestSuite("Find Fails on Unreadable Entry")
+		{
+			CStr RootPath = CFile::fs_GetProgramDirectory() / "FileTestFindUnreadableEntry";
+			fg_TestAddCleanupPath(RootPath);
+			CStr Directory = RootPath / "Directory";
+			CFile::fs_CreateDirectory(Directory / "Nested");
+			CFile::fs_WriteStringToFile(Directory / "Nested/File.txt", "Test");
+
+			// Read permission lets readdir list Nested. Without search permission, lstat can fail on that entry.
+			CFile::fs_SetAttributes(Directory, EFileAttrib_UnixAttributesValid | EFileAttrib_UserRead);
+			auto RestoreAttributes = g_OnScopeExit / [&]
+				{
+					CFile::fs_SetAttributes(Directory, EFileAttrib_UnixAttributesValid | EFileAttrib_UserRead | EFileAttrib_UserWrite | EFileAttrib_UserExecute);
+				}
+			;
+
+			if (!CFile::fs_FileExists(Directory / "Nested")) // A privileged process may still be able to look up Nested.
+			{
+				CFile::CFindFilesOptions Options{RootPath / "*.txt", true};
+				DMibExpect(CFile::fs_FindFiles(Options).f_GetLen(), ==, 0);
+
+				Options.m_bFailOnError = true;
+				DMibExpectExceptionType(CFile::fs_FindFiles(Options), CExceptionFile);
+
+				DMibExpectNoException
+					(
+						CFile::fs_FindFilesGeneral
+						(
+							RootPath / "*"
+							, [](CStr const &_FileName, EFileAttrib _Attribs, bool _bPreRecurse)
+							{
+								return true;
+							}
+							, true
+						)
+					)
+				;
+			}
+		};
+
 		DMibTestSuite("Close Releases Lock")
 		{
 			CStr RootPath = CFile::fs_GetProgramDirectory() / "FileTestCloseReleasesLock";

@@ -90,7 +90,7 @@ namespace NMib::NFile
 
 				NCryptography::CHashDigest_SHA256 OutDigest;
 
-				if (OutFile.m_Digest && Digest.f_GetLen() != OutDigest.mc_Size)
+				if (Digest.f_GetLen() != OutDigest.mc_Size)
 					DMibError("Digest is wrong size");
 
 				NMemory::fg_MemCopy(OutDigest.f_GetData(), Digest.f_GetArray(), OutDigest.mc_Size);
@@ -324,6 +324,10 @@ namespace NMib::NFile
 	{
 		CDirectoryManifest BackupManifest;
 
+		// A search alone cannot distinguish a missing root from an empty directory.
+		if (fg_IsSet(_Config.m_Flags, EDirectoryManifestConfigFlag::mc_FailOnError) && !CFile::fs_FileExists(_Config.m_Root, EFileAttrib_Directory))
+			DMibErrorFile("The manifest root '{}' is not an existing directory"_f << _Config.m_Root);
+
 		TCMap<CStr, CStr> DestinationMapping;
 		TCMap<CStr, CStr> DestinationMappingReverse;
 
@@ -338,6 +342,7 @@ namespace NMib::NFile
 			CStr FindPath = CFile::fs_GetPath(Options.m_Path);
 			Options.m_AttribMask = EFileAttrib_File | EFileAttrib_Directory | EFileAttrib_Link;
 			Options.m_fCheckAbort = _fCheckAbort;
+			Options.m_bFailOnError = fg_IsSet(_Config.m_Flags, EDirectoryManifestConfigFlag::mc_FailOnError);
 
 			for (auto &FoundFile : CFile::fs_FindFiles(Options))
 			{
@@ -391,6 +396,9 @@ namespace NMib::NFile
 			}
 			catch (NFile::CExceptionFile const &)
 			{
+				if (fg_IsSet(_Config.m_Flags, EDirectoryManifestConfigFlag::mc_FailOnError))
+					throw;
+
 				// TODO: Report this error somewhere
 				ToRemove[RelativePath];
 			}

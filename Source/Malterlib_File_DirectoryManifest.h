@@ -51,6 +51,7 @@ namespace NMib::NFile
 	{
 		mc_None            = 0
 		, mc_DisableDigest = DMibBit(0)
+		, mc_FailOnError   = DMibBit(1) // Require an existing root directory and fail on search or entry errors. Windows still tolerates failure to read an existing entry's owner or group.
 	};
 
 	struct CDirectoryManifestConfig
