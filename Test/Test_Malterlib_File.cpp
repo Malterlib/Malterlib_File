@@ -12,6 +12,7 @@ using namespace NMib;
 #	include "stdlib.h"
 #	include <Mib/Core/PlatformSpecific/WindowsFilePath>
 #else
+#	include <sys/file.h>
 #	include <sys/stat.h>
 #	include <fcntl.h>
 #	include <stdlib.h>
@@ -2930,6 +2931,60 @@ namespace
 #	endif
 
 #	ifndef DPlatformFamily_Windows
+		DMibTestSuite("Close Releases Lock")
+		{
+			CStr RootPath = CFile::fs_GetProgramDirectory() / "FileTestCloseReleasesLock";
+			fg_TestAddCleanupPath(RootPath);
+			CFile::fs_CreateDirectory(RootPath);
+			CStr Path = RootPath / "Test.file";
+
+			// A duplicate keeps the open file description alive without relying on the timing of posix_spawn on macOS or Linux.
+			int KeptFile = -1;
+			auto CloseKeptFile = g_OnScopeExit / [&]
+				{
+					close(KeptFile);
+				}
+			;
+
+			{
+				CFile File;
+				File.f_Open(Path, EFileOpen_Write);
+				KeptFile = fcntl(int(umint(File.f_GetOSFile())), F_DUPFD_CLOEXEC, 0);
+				DMibAssert(KeptFile, >=, 0);
+
+				CFile Reader;
+				DMibExpectExceptionType(Reader.f_Open(Path, EFileOpen_Read | EFileOpen_ShareAll), CExceptionFile);
+			}
+
+			CFile File;
+			DMibExpectNoException(File.f_Open(Path, EFileOpen_Read | EFileOpen_ShareAll));
+		};
+
+		DMibTestSuite("Close Keeps Lock of Caller")
+		{
+			CStr RootPath = CFile::fs_GetProgramDirectory() / "FileTestCloseKeepsLock";
+			fg_TestAddCleanupPath(RootPath);
+			CFile::fs_CreateDirectory(RootPath);
+			CStr Path = RootPath / "Test.file";
+
+			int KeptFile = -1;
+			auto CloseKeptFile = g_OnScopeExit / [&]
+				{
+					close(KeptFile);
+				}
+			;
+
+			{
+				CFile File;
+				File.f_Open(Path, EFileOpen_Write | EFileOpen_ShareBypass);
+				KeptFile = fcntl(int(umint(File.f_GetOSFile())), F_DUPFD_CLOEXEC, 0);
+				DMibAssert(KeptFile, >=, 0);
+				DMibAssert(flock(KeptFile, LOCK_EX | LOCK_NB), ==, 0);
+			}
+
+			CFile File;
+			DMibExpectExceptionType(File.f_Open(Path, EFileOpen_Read | EFileOpen_ShareAll), CExceptionFile);
+		};
 		DMibTestSuite("Clone Refuses Fifo")
 		{
 			CStr TestDir = CFile::fs_GetProgramDirectory() / "FileTestCloneFifo";
