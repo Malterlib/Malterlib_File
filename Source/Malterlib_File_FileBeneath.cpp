@@ -317,36 +317,33 @@ namespace NMib::NFile
 	}
 #endif
 
-	namespace
+	/// Ignore empty components and ".". An empty result denotes the root. Callers must still prevent symbolic links
+	/// from redirecting the walk when they open each component.
+	TCVector<CStr> CFileBeneath::fsp_SplitComponents(CStr const &_RelativePath)
 	{
-		/// Ignore empty components and ".". An empty result denotes the root. Callers must still prevent symbolic links
-		/// from redirecting the walk when they open each component.
-		TCVector<CStr> fg_SplitComponents(CStr const &_RelativePath)
+		if (_RelativePath.f_StartsWith("/") || _RelativePath.f_StartsWith("\\"))
+			DMibErrorFile("'{}' is an absolute path, not one relative to a root"_f << _RelativePath);
+
+		TCVector<CStr> Components;
+		for (auto &Component : _RelativePath.f_Split("/"))
 		{
-			if (_RelativePath.f_StartsWith("/") || _RelativePath.f_StartsWith("\\"))
-				DMibErrorFile("'{}' is an absolute path, not one relative to a root"_f << _RelativePath);
+			if (Component.f_IsEmpty() || Component == ".")
+				continue;
 
-			TCVector<CStr> Components;
-			for (auto &Component : _RelativePath.f_Split("/"))
-			{
-				if (Component.f_IsEmpty() || Component == ".")
-					continue;
+			if (Component == ".." || Component.f_FindChar('\\') >= 0 || Component.f_FindChar(0) >= 0)
+				DMibErrorFile("'{}' has a component that could leave its root"_f << _RelativePath);
 
-				if (Component == ".." || Component.f_FindChar('\\') >= 0 || Component.f_FindChar(0) >= 0)
-					DMibErrorFile("'{}' has a component that could leave its root"_f << _RelativePath);
-
-				Components.f_Insert(Component);
-			}
-
-			return Components;
+			Components.f_Insert(Component);
 		}
+
+		return Components;
 	}
 
 	/// Reject a leading slash, any backslash and ".." components. Validate the remaining path with CFile::fs_IsSafeRelativePath.
 	/// On POSIX, "C:/file" is a relative path with two components. An empty path or "." denotes the root directory.
 	TCVector<CStr> CFileBeneath::fs_SplitRelativePath(CStr const &_RelativePath)
 	{
-		auto Components = fg_SplitComponents(_RelativePath);
+		auto Components = fsp_SplitComponents(_RelativePath);
 
 		CStr Error;
 		if (!CFile::fs_IsSafeRelativePath(CStr::fs_Join(Components, "/"), Error))
@@ -355,10 +352,26 @@ namespace NMib::NFile
 		return Components;
 	}
 
+	CStr CFileBeneath::fs_ReadStringFromFile(CStr const &_Root, CStr const &_RelativePath, uint64 _MaxSize)
+	{
+		auto Data = fs_ReadFile(_Root, _RelativePath, _MaxSize);
+		CStr String;
+		String.f_AddStr((ch8 const *)Data.f_GetArray(), aint(Data.f_GetLen()));
+		return String;
+	}
+
+	void CFileBeneath::fs_WriteStringToFile(CStr const &_Root, CStr const &_RelativePath, CStr const &_Data)
+	{
+		CByteVector Data;
+		Data.f_Insert((uint8 const *)_Data.f_GetStr(), _Data.f_GetLen());
+		fs_WriteFile(_Root, _RelativePath, Data);
+	}
+
 #ifndef DPlatformFamily_Windows
+	/// As for fs_SetOwnerAndGroup, _RelativePath may include names that fs_SplitRelativePath rejects for Windows compatibility.
 	EFileBeneathType CFileBeneath::fs_GetType(CStr const &_Root, CStr const &_RelativePath)
 	{
-		auto Components = fs_SplitRelativePath(_RelativePath);
+		auto Components = fsp_SplitComponents(_RelativePath);
 		// The root is a directory only once it opens as one, as for every other operation
 		if (Components.f_IsEmpty())
 		{
@@ -446,14 +459,6 @@ namespace NMib::NFile
 		return Data;
 	}
 
-	CStr CFileBeneath::fs_ReadStringFromFile(CStr const &_Root, CStr const &_RelativePath, uint64 _MaxSize)
-	{
-		auto Data = fs_ReadFile(_Root, _RelativePath, _MaxSize);
-		CStr String;
-		String.f_AddStr((ch8 const *)Data.f_GetArray(), aint(Data.f_GetLen()));
-		return String;
-	}
-
 	/// Writes a temporary file next to the target and renames it over the target, so a reader never sees half a file and a link
 	/// planted at the target's name is replaced rather than followed
 	void CFileBeneath::fs_WriteFile(CStr const &_Root, CStr const &_RelativePath, CByteVector const &_Data)
@@ -510,13 +515,6 @@ namespace NMib::NFile
 
 		fg_RenameAt(Directory.m_Descriptor, TempName, Directory.m_Descriptor, Components.f_GetLast(), false, _Root / _RelativePath);
 		RemoveTemporary.f_Clear();
-	}
-
-	void CFileBeneath::fs_WriteStringToFile(CStr const &_Root, CStr const &_RelativePath, CStr const &_Data)
-	{
-		CByteVector Data;
-		Data.f_Insert((uint8 const *)_Data.f_GetStr(), _Data.f_GetLen());
-		fs_WriteFile(_Root, _RelativePath, Data);
 	}
 
 	void CFileBeneath::fs_CreateDirectory(CStr const &_Root, CStr const &_RelativePath)
@@ -660,7 +658,7 @@ namespace NMib::NFile
 		if (_Owner.f_IsEmpty() && _Group.f_IsEmpty())
 			return;
 
-		auto Components = fg_SplitComponents(_RelativePath);
+		auto Components = fsp_SplitComponents(_RelativePath);
 
 		uid_t UserID = uid_t(-1);
 		if (!_Owner.f_IsEmpty())
@@ -708,61 +706,6 @@ namespace NMib::NFile
 		auto Directory = fg_OpenDirectory(_Root, Components, Components.f_GetLen() - 1, false, gc_SearchOnlyDirectoryAccess);
 		if (::fchownat(Directory.m_Descriptor, Components.f_GetLast().f_GetStr(), UserID, GroupID, AT_SYMLINK_NOFOLLOW) != 0)
 			DMibErrorFile("Failed to change ownership of '{}' ({})"_f << (_Root / _RelativePath) << NMib::NPlatform::fg_ErrnoString<CStr>(errno));
-	}
-#else
-	EFileBeneathType CFileBeneath::fs_GetType(CStr const &_Root, CStr const &_RelativePath)
-	{
-		DMibErrorFile("CFileBeneath isn't supported on Windows");
-	}
-
-	CByteVector CFileBeneath::fs_ReadFile(CStr const &_Root, CStr const &_RelativePath, uint64 _MaxSize)
-	{
-		DMibErrorFile("CFileBeneath isn't supported on Windows");
-	}
-
-	CStr CFileBeneath::fs_ReadStringFromFile(CStr const &_Root, CStr const &_RelativePath, uint64 _MaxSize)
-	{
-		DMibErrorFile("CFileBeneath isn't supported on Windows");
-	}
-
-	void CFileBeneath::fs_WriteFile(CStr const &_Root, CStr const &_RelativePath, CByteVector const &_Data)
-	{
-		DMibErrorFile("CFileBeneath isn't supported on Windows");
-	}
-
-	void CFileBeneath::fs_WriteStringToFile(CStr const &_Root, CStr const &_RelativePath, CStr const &_Data)
-	{
-		DMibErrorFile("CFileBeneath isn't supported on Windows");
-	}
-
-	void CFileBeneath::fs_CreateDirectory(CStr const &_Root, CStr const &_RelativePath)
-	{
-		DMibErrorFile("CFileBeneath isn't supported on Windows");
-	}
-
-	TCVector<CFileBeneathEntry> CFileBeneath::fs_ListDirectory(CStr const &_Root, CStr const &_RelativePath)
-	{
-		DMibErrorFile("CFileBeneath isn't supported on Windows");
-	}
-
-	bool CFileBeneath::fs_Rename(CStr const &_Root, CStr const &_From, CStr const &_To, bool _bNoReplace)
-	{
-		DMibErrorFile("CFileBeneath isn't supported on Windows");
-	}
-
-	void CFileBeneath::fs_Delete(CStr const &_Root, CStr const &_RelativePath)
-	{
-		DMibErrorFile("CFileBeneath isn't supported on Windows");
-	}
-
-	void CFileBeneath::fs_DeleteRecursive(CStr const &_Root, CStr const &_RelativePath, NFunction::TCFunctionNoAlloc<void ()> const &_fCheckAbort)
-	{
-		DMibErrorFile("CFileBeneath isn't supported on Windows");
-	}
-
-	void CFileBeneath::fs_SetOwnerAndGroup(CStr const &_Root, CStr const &_RelativePath, CStr const &_Owner, CStr const &_Group)
-	{
-		DMibErrorFile("CFileBeneath isn't supported on Windows");
 	}
 #endif
 }

@@ -27,6 +27,7 @@ namespace NMib::NFile
 	/// component of the relative path is opened without following symbolic links, and ".." and absolute paths are refused, so nothing
 	/// planted under the root can redirect an access to a file outside it. Files are opened non-blocking and refused unless they are
 	/// regular files, so a FIFO or device in place of a file can neither block the caller nor be read. The root itself is trusted.
+	/// On Windows, junctions count as symbolic links, and a link that Malterlib emulates is a regular file.
 	struct CFileBeneath
 	{
 		static EFileBeneathType fs_GetType(NStr::CStr const &_Root, NStr::CStr const &_RelativePath);
@@ -41,6 +42,9 @@ namespace NMib::NFile
 		static void fs_DeleteRecursive(NStr::CStr const &_Root, NStr::CStr const &_RelativePath, NFunction::TCFunctionNoAlloc<void ()> const &_fCheckAbort = {});
 		static void fs_SetOwnerAndGroup(NStr::CStr const &_Root, NStr::CStr const &_RelativePath, NStr::CStr const &_Owner, NStr::CStr const &_Group);
 		static NContainer::TCVector<NStr::CStr> fs_SplitRelativePath(NStr::CStr const &_RelativePath);
+
+	private:
+		static NContainer::TCVector<NStr::CStr> fsp_SplitComponents(NStr::CStr const &_RelativePath);
 	};
 }
 
