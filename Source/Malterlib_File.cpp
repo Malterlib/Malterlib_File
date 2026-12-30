@@ -468,6 +468,7 @@ namespace NMib::NFile
 		f_Open(_FileName, _OpenFlags);
 	}
 
+	// The destructor suppresses flush and close errors. Call f_Close() to receive them.
 	CFile::~CFile()
 	{
 		f_Close(false);
@@ -1564,6 +1565,9 @@ namespace NMib::NFile
 			EFileAttrib CurrentAttribs = File.f_GetAttributes();
 			File.f_SetAttributes(CurrentAttribs | _AddAttribs);
 		}
+
+		// Flush before setting the write time because a later write can overwrite it. Callers must serialize copies to the same path.
+		File.f_FlushCache();
 		File.f_SetWriteTime(_FileTime);
 		File.f_Close();
 
