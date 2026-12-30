@@ -32,6 +32,18 @@ namespace NMib::NFile
 		return NMib::NStr::CStr();
 	}
 
+	// File systems with symbolic links must report the link's own attributes, including EFileAttrib_Link, even if the target is missing.
+	EFileAttrib ICFileSystemInterface::f_GetAttributesOnLink(NStr::CStr const &_File) const
+	{
+		return f_GetAttributes(_File);
+	}
+
+	// File systems with symbolic links must delete the link without changing the target's permissions.
+	void ICFileSystemInterface::f_DeleteLink(NStr::CStr const &_LocalPath) const
+	{
+		f_DeleteFile(_LocalPath);
+	}
+
 	bool ICFileSystemInterface::f_CanCreateSymbolicLink(NMib::NFile::EFileAttrib _Type, NMib::NFile::ESymbolicLinkFlag _Flags) const
 	{
 		return false;
@@ -54,14 +66,20 @@ namespace NMib::NFile
 		// First recurse down
 		for (auto iFile = Files.f_GetIterator(); iFile; ++iFile)
 		{
-			auto Attribs = f_GetAttributes(*iFile);
+			// Inspect the entry itself so a link to a directory is removed without descending into the target.
+			auto Attribs = f_GetAttributesOnLink(*iFile);
 			if (!(Attribs & EFileAttrib_Directory) || (Attribs & NFile::EFileAttrib_Link))
 			{
 				try
 				{
-					if (_bRemoveWriteProtection && (Attribs & EFileAttrib_ReadOnly))
-						f_MakeFileWritable(*iFile);
-					f_DeleteFile(*iFile);
+					if (_bRemoveWriteProtection && CFile::fs_MakeFileWritableFollowsLink(Attribs))
+						f_DeleteLink(*iFile);
+					else
+					{
+						if (_bRemoveWriteProtection && (Attribs & EFileAttrib_ReadOnly))
+							f_MakeFileWritable(*iFile);
+						f_DeleteFile(*iFile);
+					}
 				}
 				catch (CExceptionFile const &_Exception)
 				{
@@ -458,8 +476,14 @@ namespace NMib::NFile
 
 			if (_ToFS.f_FileExists(ToFile))
 			{
-				_ToFS.f_MakeFileWritable(ToFile);
-				_ToFS.f_DeleteFile(ToFile);
+				// The disk backend's f_GetAttributes can open the target, which can be missing.
+				if (CFile::fs_MakeFileWritableFollowsLink(_ToFS.f_GetAttributesOnLink(ToFile)))
+					_ToFS.f_DeleteLink(ToFile);
+				else
+				{
+					_ToFS.f_MakeFileWritable(ToFile);
+					_ToFS.f_DeleteFile(ToFile);
+				}
 			}
 
 			if (Attribs & EFileAttrib_Link)
@@ -680,6 +704,16 @@ namespace NMib::NFile
 	NMib::NStr::CStr CFileSystemInterface_Disk::f_ResolveSymbolicLink(NMib::NStr::CStr const &_FileFrom) const
 	{
 		return CFile::fs_ResolveSymbolicLink(_FileFrom);
+	}
+
+	EFileAttrib CFileSystemInterface_Disk::f_GetAttributesOnLink(NStr::CStr const &_File) const
+	{
+		return CFile::fs_GetAttributesOnLink(_File);
+	}
+
+	void CFileSystemInterface_Disk::f_DeleteLink(NStr::CStr const &_LocalPath) const
+	{
+		CFile::fs_DeleteLink(_LocalPath);
 	}
 
 	bool CFileSystemInterface_Disk::f_CanCreateSymbolicLink(NMib::NFile::EFileAttrib _Type, NMib::NFile::ESymbolicLinkFlag _Flags) const

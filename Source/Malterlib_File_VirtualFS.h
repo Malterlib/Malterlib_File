@@ -58,6 +58,8 @@ namespace NMib::NFile
 		virtual void f_CreateSymbolicLink(NMib::NStr::CStr const &_FileFrom, NMib::NStr::CStr const &_FileTo, NMib::NFile::EFileAttrib _Type, NMib::NFile::ESymbolicLinkFlag _Flags) const;
 		virtual void f_CreateHardLink(NMib::NStr::CStr const &_FileFrom, NMib::NStr::CStr const &_FileTo) const;
 		virtual NMib::NStr::CStr f_ResolveSymbolicLink(NMib::NStr::CStr const &_FileFrom) const;
+		virtual EFileAttrib f_GetAttributesOnLink(NStr::CStr const &_File) const;
+		virtual void f_DeleteLink(NStr::CStr const &_LocalPath) const;
 		virtual bool f_CanCreateSymbolicLink(NMib::NFile::EFileAttrib _Type, NMib::NFile::ESymbolicLinkFlag _Flags) const;
 
 		virtual bool f_MakeFileWritable(NStr::CStr const &_LocalPath, bool _bWritable = true) const;
@@ -172,6 +174,8 @@ namespace NMib::NFile
 		void f_CreateSymbolicLink(NMib::NStr::CStr const &_FileFrom, NMib::NStr::CStr const &_FileTo, NMib::NFile::EFileAttrib _Type, NMib::NFile::ESymbolicLinkFlag _Flags) const override;
 		void f_CreateHardLink(NMib::NStr::CStr const &_FileFrom, NMib::NStr::CStr const &_FileTo) const override;
 		NMib::NStr::CStr f_ResolveSymbolicLink(NMib::NStr::CStr const &_FileFrom) const override;
+		EFileAttrib f_GetAttributesOnLink(NStr::CStr const &_File) const override;
+		void f_DeleteLink(NStr::CStr const &_LocalPath) const override;
 		bool f_CanCreateSymbolicLink(NMib::NFile::EFileAttrib _Type, NMib::NFile::ESymbolicLinkFlag _Flags) const override;
 
 		bool f_FileExists(NStr::CStr const &_File, NFile::EFileAttrib _AttribMask = EFileAttrib_Directory | EFileAttrib_File) const override;

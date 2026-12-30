@@ -938,6 +938,102 @@ namespace NMib::NFile
 		return (_Attributes & EFileAttrib_UserWrite) || !(CFile::fs_GetSupportedAttributes() & EFileAttrib_UserWrite);
 	}
 
+	// Pass attributes that preserve EFileAttrib_Link. fs_MakeFileWritable follows symbolic links and can change a target outside the tree. On
+	// Windows, that is the case for the Unix permissions of the target.
+	bool CFile::fs_MakeFileWritableFollowsLink(EFileAttrib _Attributes)
+	{
+		return (_Attributes & EFileAttrib_Link) != EFileAttrib_None;
+	}
+
+	// Clear the Windows read-only attribute or macOS immutable flag of the symbolic link itself so it cannot block replacement.
+	void CFile::fs_MakeLinkWritable(NStr::CStr const &_LocalPath)
+	{
+#if defined(DPlatformFamily_Windows) || defined(DPlatformFamily_macOS)
+		EFileAttrib Attributes = fs_GetAttributesOnLink(_LocalPath);
+		if (!(Attributes & EFileAttrib_ReadOnly))
+			return;
+
+		Attributes &= ~EFileAttrib_ReadOnly;
+#	ifdef DPlatformFamily_macOS
+		Attributes |= EFileAttrib_UnixAttributesValid;
+#	endif
+		fs_SetAttributesOnLink(_LocalPath, Attributes);
+#endif
+	}
+
+	namespace
+	{
+		// Hard links share permissions. Try deleting the entry first because unlinking a file on POSIX does not require
+		// write permission on the file. A Windows read-only attribute or a macOS immutable flag can still block deletion.
+		void fg_DeleteFileRetryingUnprotected(NStr::CStr const &_File)
+		{
+#if defined(DPlatformFamily_Windows) || defined(DPlatformFamily_macOS)
+			EFileAttrib Attributes = EFileAttrib_None;
+			try
+			{
+				CFile::fs_DeleteFile(_File);
+				return;
+			}
+			catch (CExceptionFile const &)
+			{
+				Attributes = CFile::fs_GetAttributesOnLink(_File);
+				if (!(Attributes & EFileAttrib_ReadOnly))
+					throw;
+			}
+
+			// If the retry fails, try to restore the saved protection, which is shared by all hard links to the file.
+			auto RestoreProtection = g_OnScopeExitCatch / [&]
+				{
+#	ifdef DPlatformFamily_Windows
+					if (Attributes & EFileAttrib_Link)
+						CFile::fs_SetAttributesOnLink(_File, Attributes);
+					else
+						CFile::fs_SetAttributes(_File, Attributes);
+#	else
+					CFile::fs_SetAttributesOnLink(_File, Attributes | EFileAttrib_UnixAttributesValid);
+#	endif
+				}
+			;
+
+#	ifdef DPlatformFamily_Windows
+			if (Attributes & EFileAttrib_Link)
+				CFile::fs_SetAttributesOnLink(_File, Attributes & ~EFileAttrib_ReadOnly);
+			else
+				CFile::fs_SetAttributes(_File, Attributes & ~EFileAttrib_ReadOnly);
+#	else
+			// Pass the original mode bits so clearing UF_IMMUTABLE preserves permissions.
+			CFile::fs_SetAttributesOnLink(_File, (Attributes & ~EFileAttrib_ReadOnly) | EFileAttrib_UnixAttributesValid);
+#	endif
+
+			CFile::fs_DeleteFile(_File);
+			RestoreProtection.f_Clear();
+#else
+			CFile::fs_DeleteFile(_File);
+#endif
+		}
+
+		void fg_DeleteTreeEntry(NStr::CStr const &_Path, EFileAttrib _Attributes, bool _bRemoveWriteProtection)
+		{
+			if (_bRemoveWriteProtection && CFile::fs_MakeFileWritableFollowsLink(_Attributes))
+			{
+				CFile::fs_DeleteLink(_Path);
+				return;
+			}
+
+			if (_bRemoveWriteProtection && (_Attributes & EFileAttrib_ReadOnly))
+				CFile::fs_MakeFileWritable(_Path);
+
+			CFile::fs_DeleteFile(_Path);
+		}
+	}
+
+	// Delete the link without following it. On macOS, if deletion fails and the link has UF_IMMUTABLE set,
+	// clear that flag and retry. If the retry fails, try to restore the flag.
+	void CFile::fs_DeleteLink(NStr::CStr const &_LocalPath)
+	{
+		fg_DeleteFileRetryingUnprotected(_LocalPath);
+	}
+
 	void fg_DeleteFilesInDirs(NStr::CStr const &_File, bool _bRemoveWriteProtection, NStr::CStr &_Errors)
 	{
 		NContainer::TCVector<CFile::CFoundFile> Files;
@@ -946,7 +1042,10 @@ namespace NMib::NFile
 		{
 			if (!((Attribs & EFileAttrib_Directory) && !(Attribs & EFileAttrib_Link)))
 			{
-				CFile::fs_DeleteFile(_File);
+				if (_bRemoveWriteProtection)
+					fg_DeleteFileRetryingUnprotected(_File);
+				else
+					CFile::fs_DeleteFile(_File);
 				return;
 			}
 		}
@@ -964,31 +1063,7 @@ namespace NMib::NFile
 			{
 				try
 				{
-					if (_bRemoveWriteProtection && (iFile->m_Attribs & (EFileAttrib_ReadOnly | EFileAttrib_Link)))
-					{
-						if (iFile->m_Attribs & EFileAttrib_Link)
-						{
-							// A Unix listing can show the target's flags even when only the link is locked.
-							try
-							{
-								EFileAttrib Attributes = CFile::fs_GetAttributesOnLink(iFile->m_Path);
-#ifdef DPlatformFamily_Windows
-								EFileAttrib ValidAttributes = EFileAttrib_None; // Preserve the DACL if deletion fails.
-#else
-								EFileAttrib ValidAttributes = CFile::fs_GetValidAttributes();
-#endif
-								if (Attributes & EFileAttrib_ReadOnly)
-									CFile::fs_SetAttributesOnLink(iFile->m_Path, (Attributes & ~EFileAttrib_ReadOnly) | ValidAttributes);
-							}
-							catch (CExceptionFile const &)
-							{
-								// Deletion may still succeed without changing the attributes.
-							}
-						}
-						else
-							CFile::fs_MakeFileWritable(iFile->m_Path);
-					}
-					CFile::fs_DeleteFile(iFile->m_Path);
+					fg_DeleteTreeEntry(iFile->m_Path, iFile->m_Attribs, _bRemoveWriteProtection);
 				}
 				catch (CExceptionFile const &_Exception)
 				{
@@ -1419,9 +1494,23 @@ namespace NMib::NFile
 
 		if (Action == EDiffCopyChangeAction_Perform)
 		{
-			if (_bRemoveWriteProtection)
+			if (_bRemoveWriteProtection && CFile::fs_FileExists(_ToFileName, EFileAttrib_File))
 			{
-				if (CFile::fs_FileExists(_ToFileName, EFileAttrib_File))
+				// The destination may have disappeared since the existence check. Let the replacement report any failure.
+				// If the attribute lookup fails, calling fs_MakeFileWritable could change a link target.
+				bool bMakeWritable = false;
+				try
+				{
+					if (CFile::fs_MakeFileWritableFollowsLink(CFile::fs_GetAttributesOnLink(_ToFileName)))
+						CFile::fs_MakeLinkWritable(_ToFileName);
+					else
+						bMakeWritable = true;
+				}
+				catch (CExceptionFile const &)
+				{
+				}
+
+				if (bMakeWritable)
 					CFile::fs_MakeFileWritable(_ToFileName, true);
 			}
 
@@ -3191,58 +3280,6 @@ namespace NMib::NFile
 		return true;
 	}
 
-	namespace
-	{
-		// If a protected entry cannot be deleted, clear its Windows read-only attribute or macOS immutable flag before retrying.
-		// On Unix, unlink checks the parent directory's permissions. Changing the file's mode could affect other hard links or a symlink target.
-		void fg_DiffCopyDeleteFile(NStr::CStr const &_File)
-		{
-#if defined(DPlatformFamily_Windows) || defined(DPlatformFamily_macOS)
-			EFileAttrib Attributes = EFileAttrib_None;
-			try
-			{
-				CFile::fs_DeleteFile(_File);
-				return;
-			}
-			catch (CExceptionFile const &)
-			{
-				Attributes = CFile::fs_GetAttributesOnLink(_File);
-				if (!(Attributes & EFileAttrib_ReadOnly))
-					throw;
-			}
-
-			// The directory's permissions can still block the retry. Restore the entry's protection if deletion fails.
-			auto RestoreProtection = g_OnScopeExitCatch / [&]
-				{
-#	ifdef DPlatformFamily_Windows
-					if (Attributes & EFileAttrib_Link)
-						CFile::fs_SetAttributesOnLink(_File, Attributes);
-					else
-						CFile::fs_SetAttributes(_File, Attributes);
-#	else
-					CFile::fs_SetAttributesOnLink(_File, Attributes | EFileAttrib_UnixAttributesValid);
-#	endif
-				}
-			;
-
-#	ifdef DPlatformFamily_Windows
-			if (Attributes & EFileAttrib_Link)
-				CFile::fs_SetAttributesOnLink(_File, Attributes & ~EFileAttrib_ReadOnly);
-			else
-				CFile::fs_SetAttributes(_File, Attributes & ~EFileAttrib_ReadOnly);
-#	else
-			// Pass the original mode bits so clearing the immutable flag preserves permissions.
-			CFile::fs_SetAttributesOnLink(_File, (Attributes & ~EFileAttrib_ReadOnly) | EFileAttrib_UnixAttributesValid);
-#	endif
-
-			CFile::fs_DeleteFile(_File);
-			RestoreProtection.f_Clear();
-#else
-			CFile::fs_DeleteFile(_File);
-#endif
-		}
-	}
-
 	auto CFile::fs_RemoveIncompatible
 		(
 			EFileAttrib _SourceAttribs
@@ -3282,7 +3319,7 @@ namespace NMib::NFile
 					if (Action == EDiffCopyChangeAction_Perform)
 					{
 						bChanged = true;
-						fg_DiffCopyDeleteFile(_Destination);
+						fg_DeleteFileRetryingUnprotected(_Destination);
 					}
 				}
 			}
@@ -3300,7 +3337,7 @@ namespace NMib::NFile
 					if (Action == EDiffCopyChangeAction_Perform)
 					{
 						bChanged = true;
-						fg_DiffCopyDeleteFile(_Destination);
+						fg_DeleteFileRetryingUnprotected(_Destination);
 					}
 				}
 			}
@@ -3317,7 +3354,7 @@ namespace NMib::NFile
 				if (Action == EDiffCopyChangeAction_Perform)
 				{
 					bChanged = true;
-					fg_DiffCopyDeleteFile(_Destination);
+					fg_DeleteFileRetryingUnprotected(_Destination);
 				}
 			}
 			else if ((Attribs & EFileAttrib_Directory) != (_SourceAttribs & EFileAttrib_Directory))
@@ -3345,7 +3382,7 @@ namespace NMib::NFile
 					if (Action == EDiffCopyChangeAction_Perform)
 					{
 						bChanged = true;
-						fg_DiffCopyDeleteFile(_Destination);
+						fg_DeleteFileRetryingUnprotected(_Destination);
 					}
 				}
 			}
@@ -3378,7 +3415,7 @@ namespace NMib::NFile
 
 				if (Action == EDiffCopyChangeAction_Perform)
 				{
-					fg_DiffCopyDeleteFile(_Destination);
+					fg_DeleteFileRetryingUnprotected(_Destination);
 					bChanged = true;
 				}
 			}
@@ -3423,7 +3460,7 @@ namespace NMib::NFile
 					if (Action == EDiffCopyChangeAction_Perform)
 					{
 						bChanged = true;
-						fg_DiffCopyDeleteFile(iFile->m_Path);
+						fg_DeleteFileRetryingUnprotected(iFile->m_Path);
 					}
 				}
 			}
