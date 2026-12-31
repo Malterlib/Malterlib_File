@@ -4,6 +4,7 @@
 #include "Malterlib_File_Generators.h"
 
 #include <Mib/Concurrency/AsyncDestroy>
+#include <Mib/Concurrency/LogError>
 
 namespace NMib::NFile
 {
@@ -46,16 +47,34 @@ namespace NMib::NFile
 			FileSize = FileSizeResult;
 		}
 
+		NConcurrency::CRoundRobinBlockingActors BlockingActors(4);
+		NStorage::TCSharedPointer<NAtomic::TCAtomic<bool>> pEnded = fg_Construct(false); // Reads that have not started when the generator ends are skipped.
+
 		auto DestroyFile = co_await NConcurrency::fg_AsyncDestroyGeneric
 			(
 				[&]() -> NConcurrency::TCFuture<void>
 				{
 					auto pLocalFile = fg_Move(pFile);
+					auto LocalBlockingActors = fg_Move(BlockingActors);
+					pEnded->f_Store(true);
 
-					auto BlockingActorCheckout = NConcurrency::fg_BlockingActor();
+					// Reads ahead can still run when the generator is aborted. Each actor runs its calls in order, so wait for another call on all of them
+					// before closing the file.
+					NConcurrency::TCFutureVector<void> ReadsDone;
+					for (auto &Checkout : LocalBlockingActors.m_Checkouts)
+					{
+						NConcurrency::g_Dispatch(Checkout) / []
+							{
+							}
+							> ReadsDone
+						;
+					}
+					co_await NConcurrency::fg_AllDone(ReadsDone).f_Wrap() > NConcurrency::fg_LogError("ReadFileGenerator", "Failed to wait for the reads of a file");
+
+					LocalBlockingActors.m_iCheckout = 0; // Close the file on an actor that has read, if there is one.
 					co_await
 						(
-							NConcurrency::g_Dispatch(BlockingActorCheckout) / [pLocalFile = fg_Move(pLocalFile)]() mutable
+							NConcurrency::g_Dispatch(*LocalBlockingActors) / [pLocalFile = fg_Move(pLocalFile)]() mutable
 							{
 								pLocalFile->f_Close();
 							}
@@ -70,8 +89,6 @@ namespace NMib::NFile
 		umint ReadAhead = _Params.m_ReadAhead;
 		NContainer::TCLinkedList<NConcurrency::TCFuture<NContainer::CIOByteVector>> ReadAheadFutures;
 
-		NConcurrency::CRoundRobinBlockingActors BlockingActors(4);
-
 		auto ChunkSize = _Params.m_ChunkSize;
 
 		uint64 Position = _Params.m_StartPosition;
@@ -82,9 +99,12 @@ namespace NMib::NFile
 
 			ReadAheadFutures.f_Insert
 				(
-					NConcurrency::g_Dispatch(*BlockingActors) / [pFile, ThisTime, Position]() mutable
+					NConcurrency::g_Dispatch(*BlockingActors) / [pFile, pEnded, ThisTime, Position]() mutable
 					{
 						NContainer::CIOByteVector Buffer;
+						if (pEnded->f_Load())
+							return Buffer;
+
 						Buffer.f_SetLen(ThisTime);
 
 						pFile->f_ReadNoLocalCache(Position, Buffer.f_GetArray(), ThisTime);
