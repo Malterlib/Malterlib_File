@@ -2488,8 +2488,26 @@ namespace
 		DMibTestSuite("A file that fails to close")
 		{
 			CStr Path = CFile::fs_GetProgramDirectory() / "FileTestClose";
+
+			// Other threads get the lowest free descriptor. Leave lower ones free, so that none of them reuses the one that is closed below.
 			CFile File;
-			File.f_Open(Path, EFileOpen_Write | EFileOpen_ShareAll);
+			{
+				TCVector<int> LowerDescriptors;
+				auto CloseLower = g_OnScopeExit / [&]
+					{
+						for (int Descriptor : LowerDescriptors)
+							close(Descriptor);
+					}
+				;
+				for (umint iDescriptor = 0; iDescriptor < 16; ++iDescriptor)
+				{
+					int Descriptor = open("/dev/null", O_RDONLY | O_CLOEXEC);
+					if (Descriptor >= 0)
+						LowerDescriptors.f_Insert(Descriptor);
+				}
+
+				File.f_Open(Path, EFileOpen_Write | EFileOpen_ShareAll);
+			}
 
 			DMibAssert(close(int(umint(File.f_GetOSFile()))), ==, 0);
 
